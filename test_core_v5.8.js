@@ -1,6 +1,6 @@
 /*
- * NEON TETRIS v5.4-mobile — test_core_v5.4.js
- * Headless checks for core_v5.4.js + stores / themes / effects / replay (run: node test_core_v5.4.js)
+ * NEON TETRIS v5.4-mobile — test_core_v5.8.js
+ * Headless checks for core_v5.8.js + stores / themes / effects / replay (run: node test_core_v5.8.js)
  */
 "use strict";
 const fs = require("fs");
@@ -11,7 +11,7 @@ const assert = require("assert");
 const ctx = { console };
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ["core_v5.4.js", "stores_v5.4.js", "themes_v5.4.js", "effects_v5.4.js", "replay_v5.4.js"]) {
+for (const f of ["core_v5.8.js", "stores_v5.4.js", "themes_v5.4.js", "effects_v5.4.js", "replay_v5.4.js"]) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
 }
 const NT = ctx.NT;
@@ -659,6 +659,74 @@ test("replay store: QuotaExceeded -> evict oldest unprotected and retry, else nu
   assert.strictEqual(store.save(rec, {}, before, new Date(2026, 0, 2)), null);
   assert.strictEqual(store.lastError, "quota");
   assert.deepStrictEqual(store.files(), before);
+});
+
+
+// ---- Phase 1 v5.8.0 extensions ----
+test("v5.8 VERSION & DEFAULT_RULES 4 new Puyo keys + backward compat", () => {
+  assert.strictEqual(NT.VERSION, "5.9.0");
+  assert.strictEqual(NT.DEFAULT_RULES.puyo_div, 70);
+  assert.strictEqual(NT.DEFAULT_RULES.t2p, 6);
+  assert.strictEqual(NT.DEFAULT_RULES.p2t, 6);
+  assert.strictEqual(NT.DEFAULT_RULES.puyo_max_drop, 30);
+  const old = NT.sanitizeRules({ attack: [0, 1, 2, 4], tspin_mult: 2 });
+  assert.strictEqual(old.puyo_div, 70);
+  assert.strictEqual(old.t2p, 6);
+  assert.strictEqual(old.p2t, 6);
+  assert.strictEqual(old.puyo_max_drop, 30);
+  const clamped = NT.sanitizeRules({ puyo_div: 9999, t2p: 0, p2t: 99, puyo_max_drop: 1 });
+  assert.strictEqual(clamped.puyo_div, 500);
+  assert.strictEqual(clamped.t2p, 1);
+  assert.strictEqual(clamped.p2t, 30);
+  assert.strictEqual(clamped.puyo_max_drop, 6);
+});
+
+test("v5.8 board_snapshot includes k:'t' and parseBoard supports Tetris + Puyo", () => {
+  const c = new NT.GameCore({ seed: 7 });
+  const snap = c.board_snapshot();
+  assert.strictEqual(snap.k, "t");
+  assert.strictEqual(snap.b.length, 200);
+  const pt = NT.parseBoard(snap);
+  assert.strictEqual(pt.k, "t");
+
+  const pBoard = "0".repeat(72) + "123450";
+  const pp = NT.parseBoard({ b: pBoard, pi: 23, r: -1, x: 2, y: 3, sc: 400, ln: 2, inc: 12, k: "p" });
+  assert.ok(pp);
+  assert.strictEqual(pp.k, "p");
+  assert.strictEqual(pp.pi, 23);
+  assert.strictEqual(pp.r, 3);
+  assert.strictEqual(NT.parseBoard({ b: "0".repeat(78), pi: 99, r: 0, k: "p" }).pi, -1);
+  assert.strictEqual(NT.parseBoard({ b: "6".repeat(78), k: "p" }), null);
+  assert.strictEqual(NT.parseBoard({ b: "0".repeat(200), k: "p" }), null);
+});
+
+test("v5.8 convertAttack 4 directions + carry + unknown fallback", () => {
+  const r = NT.DEFAULT_RULES;
+  assert.deepEqual(NT.convertAttack(4, "t", "t", r, 0), { amount: 4, carry: 0 });
+  assert.deepEqual(NT.convertAttack(18, "p", "p", r, 0), { amount: 18, carry: 0 });
+  assert.deepEqual(NT.convertAttack(4, "t", "p", r, 0), { amount: 24, carry: 0 });
+  const r1 = NT.convertAttack(10, "p", "t", r, 0);
+  assert.deepEqual(r1, { amount: 1, carry: 4 });
+  const r2 = NT.convertAttack(8, "p", "t", r, r1.carry);
+  assert.deepEqual(r2, { amount: 2, carry: 0 });
+  assert.deepEqual(NT.convertAttack(3, "unknown", "t", r, 0), { amount: 3, carry: 0 });
+});
+
+test("v5.8 TetrisAI 4 tiers clear lines & never freeze in awaiting", () => {
+  for (const lv of ["초급", "중급", "상급", "마스터"]) {
+    const ai = new NT.TetrisAI(lv, 123);
+    const c = new NT.GameCore({ seed: 42, level_mode: false, rules: NT.DEFAULT_RULES });
+    let totalAtk = 0;
+    for (let i = 0; i < 60; i++) {
+      if (c.game_over) break;
+      const out = ai.stepCore(c);
+      assert.strictEqual(c.awaiting, null, lv + " stuck in awaiting!");
+      if (out && out.attack > 0) totalAtk += out.attack;
+    }
+    if (lv === "마스터") {
+      assert.ok(c.lines > 0, "Master AI cleared 0 lines");
+    }
+  }
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

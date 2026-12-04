@@ -1,4 +1,4 @@
-/* NEON TETRIS v5.4-mobile — style_v5.4.css */
+/* NEON TETRIS v5.8.0-mobile — style_v5.8.css */
 :root {
   /* filled from the theme object by ui_v5.4.js (applyTheme) */
   --bg: #0F1016;
@@ -468,3 +468,79 @@ button {
          touch-action: manipulation; word-break: break-all; }
 .pitem.ready { border-color: rgba(0, 245, 255, 0.35); }
 .pitem.sel { border-color: var(--cyan); background: var(--btn); box-shadow: 0 0 0 1px var(--cyan) inset; }
+
+/* ---- v5.8.0 additions (left-handed, surrender, chat, emotes, invite) ---- */
+#top.left-handed { flex-direction: row-reverse; }
+.mbtn.surrender {
+  display: none;
+  border-color: var(--pink);
+  color: #FF7BA9;
+}
+#game.surrender-on .mbtn.surrender {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.chatBox {
+  margin-top: 8px;
+  border: 1px solid var(--grid);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 6px;
+}
+.chatLog {
+  max-height: 92px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+.chatLine { padding: 1px 2px; }
+.chatRow { display: flex; gap: 6px; align-items: center; }
+.chatRow input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--grid);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.emoteBar {
+  display: flex;
+  gap: 4px;
+  margin-top: 5px;
+  justify-content: space-between;
+}
+.emoteBtn {
+  flex: 1 1 0;
+  padding: 5px 2px;
+  background: var(--btn);
+  border: 1px solid var(--grid);
+  border-radius: 5px;
+  font-size: 15px;
+  text-align: center;
+}
+.specEmotes {
+  display: none;
+  gap: 4px;
+  padding: 4px 0 2px;
+  justify-content: center;
+}
+#game.spec-emotes-on .specEmotes { display: flex; }
+.inviteBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--cyan);
+  border-radius: 6px;
+  background: rgba(0, 245, 255, 0.08);
+  font-size: 13px;
+}

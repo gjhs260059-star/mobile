@@ -72,7 +72,12 @@
     fx_perfect: true,
     nickname: "",                              // multiplayer (tetris.py nickname / multi_rules / custom_rules)
     multi_rules: NT.sanitizeRules(null),
-    custom_rules: null
+    custom_rules: null,
+    haptic: true,
+    wakeLock: true,
+    leftHanded: false,
+    hardDropGuard: true,
+    swipeHardDrop: true
   };
   var rawSettings = {};
 
@@ -108,7 +113,7 @@
     }
     if (T.isThemeName(data.theme)) settings.theme = data.theme;
     settings.custom_theme = T.sanitizeCustom(data.custom_theme);
-    ["fx_particles", "fx_combo", "fx_perfect", "bgm_on"].forEach(function (k) {
+    ["fx_particles", "fx_combo", "fx_perfect", "bgm_on", "haptic", "wakeLock", "leftHanded", "hardDropGuard", "swipeHardDrop"].forEach(function (k) {
       if (k in data) settings[k] = !!data[k];
     });
     [["bgm_volume", "bgm_volume"], ["sfx_volume", "sfx_volume"]].forEach(function (p) {
@@ -140,9 +145,69 @@
       touch: settings.touch,
       nickname: settings.nickname,
       multi_rules: settings.multi_rules,
-      custom_rules: settings.custom_rules
+      custom_rules: settings.custom_rules,
+      haptic: settings.haptic,
+      wakeLock: settings.wakeLock,
+      leftHanded: settings.leftHanded,
+      hardDropGuard: settings.hardDropGuard,
+      swipeHardDrop: settings.swipeHardDrop
     });
     if (store.set("settings", data)) rawSettings = data;
+  }
+
+  // ==========================================================
+  // Mobile UX helpers: Haptic, Wake Lock, Left-Handed Layout
+  // ==========================================================
+  var HAPTIC_MAP = {
+    hard_drop: 12,
+    clear: 20,
+    special: [18, 25, 28],
+    attack_in: [35, 30, 35],
+    gameover: 60
+  };
+  function haptic(kind) {
+    if (!settings.haptic) return;
+    try {
+      if (global.navigator && typeof global.navigator.vibrate === "function") {
+        var pat = HAPTIC_MAP[kind];
+        if (pat) global.navigator.vibrate(pat);
+      }
+    } catch (e) { /* unsupported on iOS etc. */ }
+  }
+  NT.haptic = haptic;
+
+  var wakeSentinel = null, wakeWanted = false;
+  var WakeLock = {
+    acquire: function () {
+      wakeWanted = true;
+      if (!settings.wakeLock) return;
+      try {
+        if (global.navigator && global.navigator.wakeLock && typeof global.navigator.wakeLock.request === "function") {
+          if (wakeSentinel) return;
+          global.navigator.wakeLock.request("screen").then(function (s) {
+            wakeSentinel = s;
+            s.addEventListener("release", function () { if (wakeSentinel === s) wakeSentinel = null; });
+          }).catch(function () { /* ignore permission/battery denials */ });
+        }
+      } catch (e) { /* ignore */ }
+    },
+    release: function () {
+      wakeWanted = false;
+      try {
+        if (wakeSentinel) { var s = wakeSentinel; wakeSentinel = null; s.release().catch(function () {}); }
+      } catch (e) { /* ignore */ }
+    }
+  };
+  if (doc && doc.addEventListener) {
+    doc.addEventListener("visibilitychange", function () {
+      if (!doc.hidden && wakeWanted && settings.wakeLock) WakeLock.acquire();
+    });
+  }
+  NT.WakeLock = WakeLock;
+
+  function applyLayoutPrefs() {
+    var topEl = doc.getElementById("top");
+    if (topEl) topEl.classList.toggle("left-handed", !!settings.leftHanded);
   }
 
   // ==========================================================
@@ -270,7 +335,7 @@
   var el = {};
   ["app", "top", "boardWrap", "board", "fxCv", "side", "spec", "specCv", "specName", "specPrev", "specNext",
    "pv", "nextBox", "holdBox", "nextCv", "holdCv", "statsBox", "vMode", "vScore", "vBest", "vLines", "vLevel",
-   "vTime", "vApm", "mini", "kBest", "kLevel", "bTarget", "mMulti", "pauseTitle", "oWatch",
+   "vTime", "vApm", "mini", "kBest", "kLevel", "bTarget", "bSurrender", "mMulti", "mAiVs", "mInstall", "specEmotes", "pauseTitle", "oWatch",
    "bHold", "bSoft", "bCcw", "bPause", "status", "controls", "bLeft", "bRot", "bRight",
    "pgMenu", "pgPause", "pgOver", "pgSettings", "pgView", "settingsBody", "viewBody", "vTitle", "vBack",
    "menuSub", "menuBest", "mClassic", "mLevel", "mSprint", "mStats", "mAch", "mTheme",
@@ -535,9 +600,9 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = th.C_BG;
     g.fillRect(0, 0, W * c, H * c);
-    drawGrid(g, c, th.C_GRID);
     var d = spec.data;
     if (!d) {
+      drawGrid(g, c, th.C_GRID);
       g.fillStyle = th.C_CYAN;
       g.font = "bold 11px " + getComputedStyle(doc.body).fontFamily;
       g.textAlign = "center";
@@ -545,6 +610,46 @@
       g.fillText("대기 중...", W * c / 2, H * c / 2);
       return;
     }
+    if (d.k === "p") {
+      var PW = 6, PH = 12;
+      var pc = Math.max(4, Math.floor(Math.min((W * c) / PW, (H * c) / PH)));
+      var ox = Math.floor((W * c - PW * pc) / 2), oy = Math.floor((H * c - PH * pc) / 2);
+      var PCOL = [null, "#FF3B5C", "#29D4FF", "#38E54D", "#FFD93D", "#9AA3B2"];
+      g.strokeStyle = th.C_GRID;
+      g.lineWidth = 1;
+      for (var gx = 0; gx <= PW; gx++) { g.beginPath(); g.moveTo(ox + gx * pc, oy); g.lineTo(ox + gx * pc, oy + PH * pc); g.stroke(); }
+      for (var gy = 0; gy <= PH; gy++) { g.beginPath(); g.moveTo(ox, oy + gy * pc); g.lineTo(ox + PW * pc, oy + gy * pc); g.stroke(); }
+      function drawPuyoDot(px, py, colIdx) {
+        var col = PCOL[colIdx];
+        if (!col || py < 0 || py >= PH || px < 0 || px >= PW) return;
+        var cx = ox + px * pc + pc / 2, cy = oy + py * pc + pc / 2, rad = Math.max(2, pc * 0.42);
+        g.fillStyle = col;
+        g.beginPath(); g.arc(cx, cy, rad, 0, Math.PI * 2); g.fill();
+        if (colIdx === 5) {
+          g.strokeStyle = "#E6E6FF"; g.lineWidth = 1; g.stroke();
+        }
+      }
+      var vis = d.b.slice(PW);
+      for (var pi2 = 0; pi2 < vis.length; pi2++) {
+        var pv = vis.charCodeAt(pi2) - 48;
+        if (pv > 0) drawPuyoDot(pi2 % PW, Math.floor(pi2 / PW), pv);
+      }
+      if (d.pi >= 11 && d.pi <= 44) {
+        var c1 = Math.floor(d.pi / 10), c2 = d.pi % 10;
+        var dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+        var dd = dirs[((d.r % 4) + 4) % 4];
+        drawPuyoDot(d.x, d.y - 1, c1);
+        drawPuyoDot(d.x + dd[0], d.y + dd[1] - 1, c2);
+      }
+      var incP = Math.max(0, Math.min(d.inc, 30));
+      if (incP) {
+        var barH = Math.max(3, Math.round((incP / 30) * PH * pc));
+        g.fillStyle = "#FF3B3B";
+        g.fillRect(ox + PW * pc - 4, oy + PH * pc - barH, 4, barH);
+      }
+      return;
+    }
+    drawGrid(g, c, th.C_GRID);
     for (var i = 0; i < d.b.length; i++) {
       var v = d.b.charCodeAt(i) - 48;
       if (v) {
@@ -755,6 +860,9 @@
       // after_lock: sound -> effects -> achievements
       play(NT.outcomeSound(o), o.combo >= 1 ? o.combo : 0);
       fx.on_outcome(o, cell, th);
+      if (o.pc || o.tspin || o.cleared >= 4) haptic("special");
+      else if (o.cleared > 0) haptic("clear");
+      if (o.game_over) haptic("gameover");
       checkAchievements();
       emit("outcome", o, r);
     });
@@ -855,6 +963,7 @@
   }
 
   function gotoGame() {
+    WakeLock.acquire();
     clearTimeout(overTimer);
     screen = "game";
     hidePages();
@@ -885,6 +994,7 @@
   }
 
   function goMenu() {
+    WakeLock.release();
     if (screen === "game") leaveGame();
     clearTimeout(overTimer);
     screen = "menu";
@@ -968,7 +1078,7 @@
     el.mClassic.textContent = "일반 모드" + (gameInProgress("classic") ? " (이어하기)" : "");
     el.mSprint.textContent = "스프린트 모드 (40줄)" + (gameInProgress("sprint") ? " (이어하기)" : "");
     el.mLevel.textContent = "레벨업 모드: " + (settings.level_mode ? "ON" : "OFF");
-    el.menuSub.textContent = "v5.4-mobile · " + (settings.level_mode
+    el.menuSub.textContent = "v" + NT.VERSION + " · " + (settings.level_mode
       ? "레벨업 모드: 줄을 지울수록 빨라져요." : "클래식 모드: 속도 고정.");
     var best = sprint.best_ms();
     el.menuBest.textContent = "BEST " + num(scores.best()) + "   |   SPRINT " + (best ? NT.fmtTime(best) : "--") +
@@ -1427,6 +1537,11 @@
     button("터치 기본값으로", "초기화", function () {
       settings.touch = Object.assign({}, TOUCH_DEFAULT); saveSettings(); buildSettings();
     });
+    toggle("👇 스와이프 즉시 낙하", function () { return settings.swipeHardDrop; }, function (v) { settings.swipeHardDrop = v; saveSettings(); });
+    toggle("🛡 하드드롭 중복 터치 방지 (140ms)", function () { return settings.hardDropGuard; }, function (v) { settings.hardDropGuard = v; saveSettings(); });
+    toggle("✋ 왼손잡이 화면 배치 (좌우 반전)", function () { return settings.leftHanded; }, function (v) { settings.leftHanded = v; applyLayoutPrefs(); saveSettings(); });
+    toggle("📳 진동 피드백 (햅틱)", function () { return settings.haptic; }, function (v) { settings.haptic = v; if (v) haptic("clear"); saveSettings(); });
+    toggle("☀ 화면 꺼짐 방지 (Wake Lock)", function () { return settings.wakeLock; }, function (v) { settings.wakeLock = v; if (!v) WakeLock.release(); saveSettings(); });
     note("보드: 좌우 드래그 = 이동 · 아래로 스와이프 = 즉시 낙하 · 탭 = 시계 회전");
 
     sec("🎮 게임");
@@ -1456,7 +1571,7 @@
       settings.keys = Object.assign({}, NT.DEFAULT_KEYS); waitingKey = null; saveSettings(); buildSettings();
     });
     note("Shift 키는 항상 홀드로 동작합니다. Esc = 일시정지 / 뒤로.");
-    var v = note("NEON TETRIS v5.4-mobile (원본 v5.3 Tkinter 이식)");
+    var v = note("NEON TETRIS v" + NT.VERSION + "-mobile (PC 크로스플레이 지원)");
     v.style.marginTop = "18px";
     el.pgSettings.scrollTop = keepScroll;
   }
@@ -1496,6 +1611,8 @@
   }
 
   function onKeyDown(e) {
+    var ae = doc.activeElement;
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
     var key = keysym(e);
     if (waitingKey) {
       e.preventDefault();
@@ -1578,7 +1695,14 @@
     b.addEventListener("pointerleave", off);
   }
 
+  var lastHardDropAt = 0;
   function act(action) {
+    if (action === ACT.HARD) {
+      var ts = now();
+      if (settings.hardDropGuard && ts - lastHardDropAt < 140) return;
+      lastHardDropAt = ts;
+      haptic("hard_drop");
+    }
     if (runner && screen === "game") { runner.action(action, now()); dirty = true; }
   }
 
@@ -1599,7 +1723,7 @@
     gest.maxd = Math.max(gest.maxd, Math.hypot(dxT, dyT));
     if (gest.dropped) return;
     var swipe = cell * settings.touch.swipe / 100;
-    if (gest.steps === 0 && dyT > swipe && dyT > Math.abs(dxT) * 2) {
+    if (settings.swipeHardDrop && gest.steps === 0 && dyT > swipe && dyT > Math.abs(dxT) * 2) {
       gest.dropped = true;
       act(ACT.HARD);
       return;
@@ -1668,6 +1792,7 @@
       else runner.pause(now());
     });
     bindTap(el.bTarget, function () { if (NT.UI.onTarget) NT.UI.onTarget(); });
+    if (el.bSurrender) bindTap(el.bSurrender, function () { if (NT.UI.onSurrender) NT.UI.onSurrender(); });
     bindTap(el.specPrev, function () { if (spec.onPrev) spec.onPrev(); });
     bindTap(el.specNext, function () { if (spec.onNext) spec.onNext(); });
 
@@ -1685,6 +1810,8 @@
     el.mTheme.addEventListener("click", function () { openThemes(null); });
     el.mSettings.addEventListener("click", openSettings);
     el.mMulti.addEventListener("click", function () { if (NT.UI.openMulti) NT.UI.openMulti(); });
+    if (el.mAiVs) el.mAiVs.addEventListener("click", function () { if (NT.UI.openAiVs) NT.UI.openAiVs(); });
+    applyLayoutPrefs();
     el.pResume.addEventListener("click", resumeGame);
     el.pRestart.addEventListener("click", function () { startGame({ mode: runner ? runner.mode : "classic" }); });
     el.pMenu.addEventListener("click", gameMenu);
@@ -1758,7 +1885,7 @@
   }
 
   NT.UI = {
-    version: "5.4-mobile",
+    version: "5.9.0",
     themes: THEMES,
     applyTheme: function (name) { if (name !== undefined) setTheme(name); else applyTheme(); },
     get theme() { return th; },
@@ -1799,6 +1926,12 @@
     onGameKey: null,           // stage 4: (key) -> true if handled (Tab = target, V = spectate)
     onTarget: null,            // stage 4: 🎯 button
     openMulti: null,           // stage 4: menu "멀티플레이"
+    openAiVs: null,            // v5.8: menu "AI 대전"
+    onSurrender: null,         // v5.8: surrender button
+    haptic: haptic,
+    wakeLock: WakeLock,
+    applyLayoutPrefs: applyLayoutPrefs,
+    el: el,
     get cell() { return cell; },
     layout: layout,
     play: play,

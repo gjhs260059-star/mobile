@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  NEON TETRIS v5.4-mobile — tetris_mobile_v5.4.html
+  NEON TETRIS v5.8.0 — tetris_mobile_v5.8.html
   Mobile web port of NEON CYBERPUNK TETRIS v5.3 (tetris.py).
   Stage 1: core game (7-bag, NEXT 3, HOLD, ghost, lock delay, SRS, combo, B2B,
   T-spin, perfect clear, level mode) + touch controls + menus + settings.
@@ -8,14 +8,14 @@
   6 themes + custom theme, effects, sound settings (BGM / SFX), background image.
   Stage 3: replays - every game recorded (seeded GameCore re-simulation), list / player
   (0.5x~4x, seek bar, pause, step, ±5s), stored compressed in localStorage (max 30).
-  Stage 4: online multiplayer (net_v5.4.js = tetris_net.py port, MQTT over wss) - lobby (nickname,
+  Stage 4: online multiplayer (net_v5.8.js = tetris_net.py port, MQTT over wss) - lobby (nickname,
   room code create / join), waiting room (40 players, ready, host rules presets + per-player limits),
-  attacks / garbage / offset / target, elimination, ranking, spectate panel (multi_v5.4.js).
-  Files: core_v5.4.js (game logic, window.NT) · stores_v5.4.js (records / stats / achievements)
+  attacks / garbage / offset / target, elimination, ranking, spectate panel (multi_v5.8.js).
+  Files: core_v5.8.js (game logic, window.NT) · stores_v5.4.js (records / stats / achievements)
          themes_v5.4.js (themes + block styles) · effects_v5.4.js (particles / banners)
-         audio_v5.4.js (Web Audio SFX + BGM) · calib_v5.4.js (감도 찾기) · ui_v5.4.js (canvas / input / menus) · style_v5.4.css
+         audio_v5.4.js (Web Audio SFX + BGM) · calib_v5.4.js (감도 찾기) · ui_v5.8.js (canvas / input / menus) · style_v5.8.css
          replay_v5.4.js (recorder / store / player / replay pages)
-         net_v5.4.js (multiplayer network) · multi_v5.4.js (lobby / waiting room / versus / spectate)
+         net_v5.8.js (multiplayer network) · multi_v5.8.js (lobby / waiting room / versus / spectate)
 -->
 <html lang="ko">
 <head>
@@ -26,8 +26,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="format-detection" content="telephone=no">
-<title>NEON TETRIS v5.4 모바일</title>
-<link rel="stylesheet" href="style_v5.4.css">
+<title>NEON TETRIS v5.9 모바일</title>
+<link rel="stylesheet" href="style_v5.8.css">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
 </head>
 <body>
 <div id="app">
@@ -63,9 +65,11 @@
           <button class="mbtn" id="bCcw">↺<small>반시계</small></button>
           <button class="mbtn pink" id="bPause">Ⅱ<small>일시정지</small></button>
           <button class="mbtn target" id="bTarget">🎯 무작위<small>공격 대상</small></button>
+          <button class="mbtn surrender" id="bSurrender">🏳 서렌<small>항복</small></button>
         </div>
       </div>
     </div>
+    <div id="specEmotes" class="specEmotes"></div>
     <div id="status"></div>
     <div id="controls">
       <button class="bigbtn" id="bLeft" aria-label="왼쪽 이동">◀</button>
@@ -81,17 +85,19 @@
   <h1 class="title cyan">NEON</h1>
   <h1 class="title pink">TETRIS</h1>
   <div class="sub best" id="menuBest">BEST 0 | SPRINT -- | 🏆 0/0</div>
-  <div class="sub" id="menuSub">v5.4-mobile</div>
+  <div class="sub" id="menuSub">v5.9.0</div>
   <div class="menuBtns">
     <button class="btn" id="mClassic">일반 모드</button>
     <button class="btn pink" id="mLevel">레벨업 모드: ON</button>
     <button class="btn" id="mSprint">스프린트 모드 (40줄)</button>
     <button class="btn" id="mStats">기록 및 통계</button>
-    <button class="btn" id="mMulti">멀티플레이 (온라인 대전)</button>
+    <button class="btn" id="mMulti">멀티플레이 (PC 크로스플레이)</button>
+    <button class="btn" id="mAiVs">🤖 AI 대전 (오프라인)</button>
     <button class="btn" id="mReplay">리플레이</button>
     <button class="btn" id="mAch">업적</button>
     <button class="btn" id="mTheme">스킨 및 테마</button>
     <button class="btn" id="mSettings">설정</button>
+    <button class="btn pink" id="mInstall" style="display:none">📲 앱으로 설치 (PWA)</button>
   </div>
   <div style="flex:1 1 0"></div>
   <div class="sub">좌우 드래그 = 이동 · 아래로 스와이프 = 즉시 낙하 · 보드 탭 = 회전</div>
@@ -127,7 +133,7 @@
   <div id="settingsBody" style="display:contents"></div>
 </div>
 
-<!-- 기록 및 통계 / 결과 / 업적 / 테마 (ui_v5.4.js 가 채움) -->
+<!-- 기록 및 통계 / 결과 / 업적 / 테마 (ui_v5.8.js 가 채움) -->
 <div class="page" id="pgView">
   <div class="hdr"><h2 id="vTitle"></h2><button class="btn pink" id="vBack">← 메뉴</button></div>
   <div class="hline"></div>
@@ -135,17 +141,47 @@
 </div>
 
 <input type="file" id="bgFile" accept="image/*" style="display:none">
-<div id="ver">v5.4-mobile</div>
+<div id="ver">v5.9.0</div>
 
-<script src="core_v5.4.js"></script>
+<script src="core_v5.8.js"></script>
 <script src="stores_v5.4.js"></script>
 <script src="themes_v5.4.js"></script>
 <script src="effects_v5.4.js"></script>
 <script src="audio_v5.4.js"></script>
 <script src="calib_v5.4.js"></script>
-<script src="ui_v5.4.js"></script>
+<script src="ui_v5.8.js"></script>
 <script src="replay_v5.4.js"></script>
-<script src="net_v5.4.js"></script>
-<script src="multi_v5.4.js"></script>
+<script src="net_v5.8.js"></script>
+<script src="multi_v5.8.js"></script>
+<script>
+(function () {
+  var loc = window.location;
+  if ("serviceWorker" in navigator && (loc.protocol === "https:" || loc.hostname === "localhost" || loc.hostname === "127.0.0.1")) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("./sw.js").catch(function () {});
+    });
+  }
+  var deferredPrompt = null;
+  var installBtn = document.getElementById("mInstall");
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (installBtn) installBtn.style.display = "";
+  });
+  if (installBtn) {
+    installBtn.addEventListener("click", function () {
+      if (!deferredPrompt) return;
+      var p = deferredPrompt;
+      deferredPrompt = null;
+      installBtn.style.display = "none";
+      p.prompt();
+    });
+  }
+  window.addEventListener("appinstalled", function () {
+    deferredPrompt = null;
+    if (installBtn) installBtn.style.display = "none";
+  });
+})();
+</script>
 </body>
 </html>

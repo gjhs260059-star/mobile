@@ -16,8 +16,8 @@
   "use strict";
 
   var NT = global.NT || (global.NT = {});
-  NT.VERSION = "5.4-mobile";
-  NT.CORE_VERSION = "5.4-mobile";
+  NT.VERSION = "5.9.0";
+  NT.CORE_VERSION = "5.9.0";
 
   // ==========================================================
   // Constants (tetris.py section 2)
@@ -116,17 +116,23 @@
   var ATTACK_LINES = [0, 0, 1, 2, 4];
   var COMBO_ATTACK = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5];
   var MAX_GARBAGE_PER_LOCK = 8;
+  var PUYO_W = 6, PUYO_H = 12, PUYO_ROWS = 13;
 
   var DEFAULT_RULES = { attack: [0, 1, 2, 4], tspin_mult: 2, b2b: 1,
-                        combo_pct: 100, pc: 10, max_garbage: MAX_GARBAGE_PER_LOCK };
+                        combo_pct: 100, pc: 10, max_garbage: MAX_GARBAGE_PER_LOCK,
+                        puyo_div: 70, t2p: 6, p2t: 6, puyo_max_drop: 30 };
   var RULE_PRESETS = {
     "기본": DEFAULT_RULES,
-    "뉴비": { attack: [0, 1, 1, 2], tspin_mult: 1, b2b: 0, combo_pct: 50, pc: 5, max_garbage: 4 },
-    "하드코어": { attack: [1, 2, 4, 8], tspin_mult: 3, b2b: 2, combo_pct: 150, pc: 15, max_garbage: 12 },
-    "콤보 중심": { attack: [0, 1, 2, 3], tspin_mult: 2, b2b: 1, combo_pct: 250, pc: 10, max_garbage: 8 }
+    "뉴비": { attack: [0, 1, 1, 2], tspin_mult: 1, b2b: 0, combo_pct: 50, pc: 5, max_garbage: 4,
+              puyo_div: 90, t2p: 4, p2t: 8, puyo_max_drop: 18 },
+    "하드코어": { attack: [1, 2, 4, 8], tspin_mult: 3, b2b: 2, combo_pct: 150, pc: 15, max_garbage: 12,
+                  puyo_div: 50, t2p: 8, p2t: 4, puyo_max_drop: 42 },
+    "콤보 중심": { attack: [0, 1, 2, 3], tspin_mult: 2, b2b: 1, combo_pct: 250, pc: 10, max_garbage: 8,
+                   puyo_div: 70, t2p: 6, p2t: 6, puyo_max_drop: 30 }
   };
   var RULE_LIMITS = { attack: [0, 20], tspin_mult: [0, 6], b2b: [0, 10],
-                      combo_pct: [0, 500], pc: [0, 40], max_garbage: [1, 20] };
+                      combo_pct: [0, 500], pc: [0, 40], max_garbage: [1, 20],
+                      puyo_div: [10, 500], t2p: [1, 30], p2t: [1, 30], puyo_max_drop: [6, 60] };
   var LIMIT_KEYS = [["no_tspin", "T-스핀 금지"], ["no_hold", "홀드 금지"], ["no_ghost", "고스트 숨김"]];
 
   function isDict(d) { return d !== null && typeof d === "object" && !Array.isArray(d); }
@@ -152,7 +158,8 @@
     var a = r.attack;
     return "싱글 " + a[0] + " / 더블 " + a[1] + " / 트리플 " + a[2] + " / 테트리스 " + a[3] +
       " · T-스핀 ×" + r.tspin_mult + " · B2B +" + r.b2b + " · 콤보 " + r.combo_pct +
-      "% · 퍼펙트 +" + r.pc + " · 방해줄 상한 " + r.max_garbage;
+      "% · 퍼펙트 +" + r.pc + " · 방해줄 상한 " + r.max_garbage +
+      " · 뿌요÷" + r.puyo_div + " (T→P ×" + r.t2p + " / P→T ÷" + r.p2t + ")";
   }
 
   function sanitizeRules(data) {
@@ -170,7 +177,7 @@
     if (Array.isArray(att) && att.length === 4) {
       out.attack = att.map(function (a, i) { return num(a, RULE_LIMITS.attack, out.attack[i]); });
     }
-    ["tspin_mult", "b2b", "combo_pct", "pc", "max_garbage"].forEach(function (k) {
+    ["tspin_mult", "b2b", "combo_pct", "pc", "max_garbage", "puyo_div", "t2p", "p2t", "puyo_max_drop"].forEach(function (k) {
       out[k] = num(data[k], RULE_LIMITS[k], out[k]);
     });
     return out;
@@ -631,25 +638,139 @@
     };
   };
 
-  /** multiplayer snapshot, same tuple as tetris.py board_snapshot() */
+  /** multiplayer snapshot, 9-key object compatible with PC v5.8.0 BOARD_KEYS */
   GP.board_snapshot = function () {
     var b = "";
     for (var y = 0; y < HEIGHT; y++) for (var x = 0; x < WIDTH; x++) b += this.board[y][x];
     return { b: b, pi: this.active ? this.piece_index : -1, r: this.rot, x: this.x, y: this.y,
-             sc: this.score, ln: this.lines, inc: this.incoming };
+             sc: this.score, ln: this.lines, inc: this.incoming, k: "t" };
   };
+
+  function convertAttack(amount, srcKind, dstKind, rules, carry) {
+    var amt = Math.trunc(Number(amount) || 0);
+    var c = Math.max(0, Math.trunc(Number(carry) || 0));
+    if (amt <= 0) return { amount: 0, carry: c };
+    var sk = (srcKind === "p") ? "p" : "t";
+    var dk = (dstKind === "p") ? "p" : "t";
+    var r = sanitizeRules(rules);
+    if (sk === dk) return { amount: amt, carry: c };
+    if (sk === "t" && dk === "p") return { amount: amt * r.t2p, carry: c };
+    var total = amt + c;
+    return { amount: Math.floor(total / r.p2t), carry: total % r.p2t };
+  }
 
   function parseBoard(ev) {
     if (!isDict(ev)) return null;
+    var k = (ev.k === "p") ? "p" : "t";
     var b = ev.b;
-    if (!(typeof b === "string" && b.length === WIDTH * HEIGHT && /^[0-8]+$/.test(b))) return null;
-    var d = { b: b };
-    ["pi", "r", "x", "y", "sc", "ln", "inc"].forEach(function (k) {
-      var v = ev[k];
-      d[k] = (typeof v === "number" && Number.isInteger(v)) ? v : 0;
+    if (k === "p") {
+      if (!(typeof b === "string" && b.length === PUYO_W * PUYO_ROWS && /^[0-5]+$/.test(b))) return null;
+    } else {
+      if (!(typeof b === "string" && b.length === WIDTH * HEIGHT && /^[0-8]+$/.test(b))) return null;
+    }
+    var d = { b: b, k: k };
+    ["pi", "r", "x", "y", "sc", "ln", "inc"].forEach(function (key) {
+      var v = ev[key];
+      d[key] = (typeof v === "number" && Number.isInteger(v)) ? v : 0;
     });
+    if (k === "p") {
+      if (!(d.pi === -1 || (d.pi >= 11 && d.pi <= 44))) d.pi = -1;
+      d.r = ((d.r % 4) + 4) % 4;
+    }
     return d;
   }
+
+  // ==========================================================
+  // TetrisAI (PC v5.8.0 4단계 난이도·가중치 동일)
+  // ==========================================================
+  var TETRIS_AI_LEVELS = {
+    "초급": { step_ms: 480, noise: 3.5 },
+    "중급": { step_ms: 270, noise: 1.2 },
+    "상급": { step_ms: 145, noise: 0.25 },
+    "마스터": { step_ms: 75, noise: 0.0 }
+  };
+
+  function TetrisAI(level, seed) {
+    this.level = Object.prototype.hasOwnProperty.call(TETRIS_AI_LEVELS, level) ? level : "중급";
+    this.cfg = TETRIS_AI_LEVELS[this.level];
+    this.rng = new Rng(seed !== undefined ? seed : randomSeed());
+  }
+
+  TetrisAI.evalBoard = function (board, cleared) {
+    var aggH = 0, holes = 0, bump = 0, prevH = 0;
+    for (var x = 0; x < WIDTH; x++) {
+      var top = HEIGHT, seen = false;
+      for (var y = 0; y < HEIGHT; y++) {
+        if (board[y][x]) {
+          if (!seen) { top = y; seen = true; }
+        } else if (seen) {
+          holes++;
+        }
+      }
+      var h = HEIGHT - top;
+      aggH += h;
+      if (x > 0) bump += Math.abs(h - prevH);
+      prevH = h;
+    }
+    var cb = [0.0, 0.76, 1.8, 3.2, 5.5][Math.min(4, cleared)];
+    return cb - aggH * 0.51 - holes * 0.82 - bump * 0.18;
+  };
+
+  TetrisAI.prototype.choosePlacement = function (core) {
+    if (!core || !core.active || core.game_over) {
+      return { rot: core ? core.rot : 0, x: core ? core.x : 0 };
+    }
+    var best = null, bestSc = -1e18, noise = this.cfg.noise;
+    var base = SHAPES[core.piece_index].map(function (row) { return row.slice(); });
+    for (var r = 0; r < 4; r++) {
+      var sh = base.map(function (row) { return row.slice(); });
+      for (var t = 0; t < r; t++) sh = rotateCW(sh);
+      for (var x = -2; x < WIDTH + 2; x++) {
+        if (core.collides(x, core.y, sh)) continue;
+        var y = core.y;
+        while (!core.collides(x, y + 1, sh)) y++;
+        var nb = core.board.map(function (row) { return row.slice(); });
+        var outTop = false;
+        for (var sy = 0; sy < sh.length; sy++) {
+          for (var sx = 0; sx < sh[sy].length; sx++) {
+            var v = sh[sy][sx];
+            if (v) {
+              var ny = y + sy, nx = x + sx;
+              if (ny < 0) outTop = true;
+              else if (ny < HEIGHT && nx >= 0 && nx < WIDTH) nb[ny][nx] = v;
+            }
+          }
+        }
+        if (outTop) continue;
+        var rem = [];
+        for (var ry = 0; ry < HEIGHT; ry++) {
+          var full = true;
+          for (var rx = 0; rx < WIDTH; rx++) { if (!nb[ry][rx]) { full = false; break; } }
+          if (!full) rem.push(nb[ry]);
+        }
+        var cleared = HEIGHT - rem.length;
+        while (rem.length < HEIGHT) rem.unshift(new Array(WIDTH).fill(0));
+        var sc = TetrisAI.evalBoard(rem, cleared);
+        if (noise > 0) sc += (this.rng.next() * 2 - 1) * noise;
+        if (sc > bestSc) { bestSc = sc; best = { rot: r, x: x }; }
+      }
+    }
+    return best || { rot: core.rot, x: core.x };
+  };
+
+  TetrisAI.prototype.stepCore = function (core) {
+    if (!core || !core.active || core.game_over) return null;
+    var pick = this.choosePlacement(core);
+    var rotDiff = ((pick.rot - core.rot) % 4 + 4) % 4;
+    for (var i = 0; i < rotDiff; i++) core.rotate(1);
+    var stepX = pick.x > core.x ? 1 : -1;
+    while (core.x !== pick.x) {
+      if (!core.move(stepX, 0)) break;
+    }
+    var info = core.hard_drop();
+    if (info && info.rows && info.rows.length) return core.resolve();
+    return info ? info.outcome : null;
+  };
 
   // ==========================================================
   // GameClock (pause-aware). now() returns milliseconds.
@@ -1205,6 +1326,8 @@
     sanitizeRules: sanitizeRules, sanitizeLimits: sanitizeLimits, rulesText: rulesText, newStats: newStats,
     pyRound: pyRound, Rng: Rng, randomSeed: randomSeed, rotateCW: rotateCW, rotateCCW: rotateCCW,
     GameCore: GameCore, GameClock: GameClock, GameRunner: GameRunner,
+    PUYO_W: PUYO_W, PUYO_H: PUYO_H, PUYO_ROWS: PUYO_ROWS,
+    convertAttack: convertAttack, TETRIS_AI_LEVELS: TETRIS_AI_LEVELS, TetrisAI: TetrisAI,
     parseBoard: parseBoard, outcomeSound: outcomeSound, fmtTime: fmtTime
   });
 })(typeof window !== "undefined" ? window : globalThis);

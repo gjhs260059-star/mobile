@@ -67,8 +67,15 @@
     specTarget: null,             // 지금 보고 있는 상대
     specData: null,
     lastSnap: null,
-    boardTimer: null
+    boardTimer: null,
+    matchKinds: {},               // {nick: "t" | "p"}
+    attackCarry: 0,               // 뿌요->테트리스 공격 이월
+    spectator: false,             // 관전자 모드
+    specReturnTimer: null,
+    chatLog: [],                  // [{id, text, emote}] 최근 40줄
+    backGuard: false              // 대전 중 뒤로가기 가드 활성 여부
   };
+  var QUICK_EMOTES = ["👍", "🔥", "😱", "😂", "👏"];
   var refs = {};
 
   function runner() { return UI.runner; }
@@ -134,30 +141,72 @@
     } else if (k === "CONNECTED") {
       if (UI.screen === "lobby") openWaiting();
     } else if (k === "JOIN_FAIL") {
-      setNetStatus("입장 실패: " + (ev.reason || ""));
+      var msgFail = ev.code === "PASSWORD" ? "방 비밀번호가 틀렸어요. 다시 확인해 주세요." : (ev.reason || "");
+      setNetStatus("입장 실패: " + msgFail);
+      if (ev.code === "PASSWORD" && refs.pw) { refs.pw.focus(); refs.pw.select(); }
+      if (ev.code === "IN_GAME" && refs.code && refs.code.value.trim()) {
+        if (global.confirm("이미 대전이 진행 중인 방이에요. 관전자로 입장할까요?")) {
+          joinOnline(true);
+          return;
+        }
+      }
       net.leave();
-    } else if (k === "PLAYER_LIST") {
-      st.players = ev.list || [];
+    } else if (k === "PLAYERS" || k === "PLAYER_LIST") {
+      st.players = ev.players || ev.list || [];
       if (UI.screen === "waiting") refreshWaiting();
     } else if (k === "RULES") {
       st.roomRules = NT.sanitizeRules(ev.rules);
       st.roomLimits = NT.sanitizeLimits(ev.limits);
       st.roomRulesSet = true;
       if (UI.screen === "waiting") refreshWaiting();
+    } else if (k === "ROLE_FAIL") {
+      setNetStatus(ev.reason || "역할을 변경할 수 없어요.");
+    } else if (k === "HOST_CHANGED") {
+      var htxt = ev.is_me ? "👑 내가 새 방장이 되었어요!" : ("👑 방장이 " + (ev.host || "?") + " 님으로 바뀌었어요.");
+      if (UI.screen === "waiting") { openWaiting(); setNetStatus(htxt); }
+      else setStatus(htxt);
+    } else if (k === "CHAT") {
+      onChatEvent(ev);
+    } else if (k === "RECONNECTING") {
+      setStatus("⚠ 연결이 끊겨 12초 내 재접속 시도 중...");
+      setNetStatus("⚠ 연결 끊김 — 재접속 시도 중...");
+    } else if (k === "RECONNECTED") {
+      setStatus("✅ 재접속 완료! 동기화 중...");
+      setNetStatus("✅ 재접속 완료!");
+    } else if (k === "PLAYER_OFFLINE") {
+      var otxt = "⚠ " + (ev.id || "?") + " 연결 끊김 (" + (ev.grace || 12) + "초 유예)";
+      if (UI.screen === "waiting") setNetStatus(otxt); else setStatus(otxt);
+    } else if (k === "PLAYER_RECONNECTED") {
+      var rtxt = "✅ " + (ev.id || "?") + " 재접속 완료!";
+      if (UI.screen === "waiting") setNetStatus(rtxt); else setStatus(rtxt);
+    } else if (k === "SPEC_START") {
+      beginSpectating(ev.players || [], ev.dead || [], ev.kinds || {});
     } else if (k === "START") {
-      beginMultiplayer(ev.seed, ev.players || [], ev.rules, ev.limits);
+      var myP = (st.players || net.players || []).filter(function (p) { return p.id === me(); })[0];
+      if (myP && myP.spec) {
+        beginSpectating(ev.players || [], [], ev.kinds || {});
+      } else {
+        beginMultiplayer(ev.seed, ev.players || [], ev.rules, ev.limits, ev.kinds || {});
+      }
     } else if (k === "ATTACK") {
-      if (inMatch()) {
-        var r = runner(), n = Math.max(0, Math.trunc(ev.lines) || 0);
-        var add = Math.min(H, r.core.incoming + n) - r.core.incoming;    // incoming = min(HEIGHT, incoming + n)
-        if (add > 0) r.receive_garbage(add);                               // (recorded for the replay)
-        st.lastAttacker = ev.from;
-        setStatus("⚠️ " + st.lastAttacker + " 에게 " + n + "줄 공격 받음!");
+      if (inMatch() && !st.spectator) {
+        var r = runner(), raw = Math.max(0, Math.trunc(ev.lines) || 0);
+        var srcKind = (st.matchKinds && st.matchKinds[ev.from]) || "t";
+        var conv = NT.convertAttack(raw, srcKind, "t", st.matchRules, st.attackCarry);
+        st.attackCarry = conv.carry;
+        var n = conv.amount;
+        if (n > 0) {
+          var add = Math.min(H, r.core.incoming + n) - r.core.incoming;
+          if (add > 0) r.receive_garbage(add);
+          if (UI.haptic) UI.haptic("attack_in");
+          st.lastAttacker = ev.from;
+          setStatus("⚠️ " + st.lastAttacker + " 에게 " + n + "줄 공격 받음!");
+        }
       }
     } else if (k === "ELIMINATED") {
       var pid = ev.id;
       st.deadIds.add(pid);
-      st.aliveNow = Math.trunc(ev.left);
+      st.aliveNow = Math.trunc(ev.alive !== undefined ? ev.alive : ev.left);
       if (isNaN(st.aliveNow)) st.aliveNow = 0;
       if (st.targetMode === pid) {
         st.targetMode = "RANDOM";
@@ -208,6 +257,7 @@
   // 로비 (build_lobby)
   // ==========================================================
   function openLobby(notice, code) {
+    st.chatLog = [];
     net.flush();
     var body = UI.openView("lobby", "멀티플레이 로비");
     refs = {};
@@ -222,6 +272,17 @@
     var row = mk("div", "mrow", null, body);
     refs.nick = entry(row, net.nickname, "", { maxlength: "20", enterkeyhint: "done" });
     btn(row, "저장", saveNickname, "small");
+
+    if (code) {
+      var inv = mk("div", "inviteBanner", null, body);
+      mk("span", null, "📨 초대 링크: " + code + " 방", inv);
+      btn(inv, "⚡ 바로 참가", function () { joinOnline(false); }, "small");
+    }
+
+    section(body, "🔒 방 비밀번호 (선택)");
+    row = mk("div", "mrow", null, body);
+    refs.pw = entry(row, "", "", { type: "password", maxlength: "24", placeholder: "비워두면 공개 방" });
+    refs.pw.addEventListener("keydown", function (e) { if (e.key === "Enter" && refs.code && refs.code.value.trim()) joinOnline(false); });
 
     section(body, "방 만들기 (방장)");
     row = mk("div", "mrow", null, body);
@@ -241,8 +302,9 @@
       var v = refs.code.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
       if (v !== refs.code.value) refs.code.value = v;
     });
-    refs.code.addEventListener("keydown", function (e) { if (e.key === "Enter") joinOnline(); });
-    btn(row, "참가", joinOnline, "small");
+    refs.code.addEventListener("keydown", function (e) { if (e.key === "Enter") joinOnline(false); });
+    btn(row, "참가", function () { joinOnline(false); }, "small");
+    btn(row, "👁 관전", function () { joinOnline(true); }, "small");
 
     refs.status = mk("div", "mstatus", "", body);
     if (notice) setNetStatus(notice);
@@ -272,24 +334,26 @@
     var nick = readNickname();
     if (!nick) return;
     var name = Array.from((refs.rname.value || "").trim()).slice(0, 30).join("") || nick + "의 방";
-    var res = net.startOnlineHost(name);
+    var pw = refs.pw ? (refs.pw.value || "").trim().slice(0, 24) : "";
+    var res = net.startOnlineHost(name, pw);
     if (!res.ok) {
-      setNetStatus(res.err);
+      setNetStatus(res.err || res.msg || "방 생성 실패");
       return;
     }
     openWaiting();
   }
 
-  function joinOnline() {
+  function joinOnline(asSpec) {
     var code = (refs.code.value || "").trim();
     if (!code) {
       setNetStatus("방장이 알려준 방 코드를 입력해 주세요.");
       return;
     }
     if (!readNickname()) return;
+    var pw = refs.pw ? (refs.pw.value || "").trim().slice(0, 24) : "";
     st.roomRulesSet = false;
-    setNetStatus("방 " + code.toUpperCase() + " 접속 중...");
-    net.connectOnline(code);
+    setNetStatus("방 " + code.toUpperCase() + (asSpec ? " 관전 접속 중..." : " 접속 중..."));
+    net.connectOnline(code, !!asSpec, pw);
   }
 
   // ==========================================================
@@ -297,24 +361,24 @@
   // ==========================================================
   var RULE_FIELDS = [["싱글", "a1"], ["더블", "a2"], ["트리플", "a3"], ["테트리스", "a4"],
                      ["T-스핀 ×줄", "tspin_mult"], ["B2B +", "b2b"], ["콤보 %", "combo_pct"],
-                     ["퍼펙트 +", "pc"], ["방해줄 상한", "max_garbage"]];
+                     ["퍼펙트 +", "pc"], ["방해줄 상한", "max_garbage"],
+                     ["뿌요÷", "puyo_div"], ["T→P ×", "t2p"], ["P→T ÷", "p2t"], ["뿌요낙하상한", "puyo_max_drop"]];
 
   function openWaiting() {
+    if (UI.wakeLock) UI.wakeLock.acquire();
     var host = net.isHost;
-    var body = UI.openView("waiting", host ? "대기실 - " + net.roomName : "대기실", "← 나가기", leaveWaiting);
+    var lk = net.roomPwHash ? "🔒 " : "";
+    var body = UI.openView("waiting", lk + (host ? "대기실 - " + net.roomName : "대기실"), "← 나가기", leaveWaiting);
     refs = {};
     body.classList.add("mp");
-    if (host) {
-      var box = mk("div", "codeBox", null, body);
-      mk("div", "codeLbl", "방 코드", box);
-      refs.codeText = mk("div", "codeTxt", net.code, box);
-      var cb = mk("div", "codeBtns", null, box);
-      btn(cb, "📋 복사", copyCode, "small");
-      if (global.navigator && global.navigator.share) btn(cb, "📤 공유", shareCode, "small");
-      note(body, "친구에게 방 코드를 알려 주세요 · 와이파이가 달라도 접속 가능", "cyant");
-    } else {
-      note(body, "방 코드 " + net.code + " · 방장이 시작할 때까지 '준비 완료'를 눌러 주세요.", "cyant");
-    }
+    var box = mk("div", "codeBox", null, body);
+    mk("div", "codeLbl", lk + "방 코드", box);
+    refs.codeText = mk("div", "codeTxt", net.code, box);
+    var cb = mk("div", "codeBtns", null, box);
+    btn(cb, "📋 코드 복사", copyCode, "small");
+    if (global.navigator && global.navigator.share) btn(cb, "📤 공유", shareCode, "small");
+    note(body, host ? "친구에게 방 코드를 알려 주세요 · PC v5.9.0과 크로스플레이 가능"
+                    : "방장이 시작할 때까지 '준비 완료'를 눌러 주세요.", "cyant");
     refs.count = mk("div", "mcount", "", body);
     if (host) {
       buildRulesPanel(body);
@@ -324,10 +388,67 @@
       refs.rulesSum = mk("div", "rulesSum", "", body);
     }
     refs.players = mk("div", "plist", null, body);
+    buildChatPanel(body);
     refs.status = mk("div", "mstatus", "", body);
     var bar = mk("div", "bbar", null, body);
     refs.btn = host ? btn(bar, "▶ 게임 시작", hostStart) : btn(bar, "준비 완료", toggleReady);
+    refs.roleBtn = btn(bar, "👁 관전 전환", function () { net.toggleRole(); }, "small");
+    if (host) {
+      btn(bar, "👑 방장 넘기기", function () {
+        if (!refs.selNick || refs.selNick === me()) {
+          setNetStatus("방장을 넘길 상대를 목록에서 먼저 선택해 주세요.");
+          return;
+        }
+        if (!net.transferHost(refs.selNick)) setNetStatus("방장을 넘길 수 없어요.");
+      }, "small");
+    }
     refreshWaiting();
+  }
+
+  function buildChatPanel(parent) {
+    var box = mk("div", "chatBox", null, parent);
+    refs.chatLog = mk("div", "chatLog", null, box);
+    renderChatLog();
+    var crow = mk("div", "chatRow", null, box);
+    refs.chatIn = entry(crow, "", "", { maxlength: "120", placeholder: "채팅 입력..." });
+    refs.chatIn.addEventListener("keydown", function (e) { if (e.key === "Enter") sendChatInput(); });
+    btn(crow, "전송", sendChatInput, "small");
+    var ebar = mk("div", "emoteBar", null, box);
+    QUICK_EMOTES.forEach(function (em) {
+      var b = mk("button", "emoteBtn", em, ebar);
+      b.addEventListener("click", function () { net.sendChat(em, true); });
+    });
+  }
+
+  function renderChatLog() {
+    var box = refs.chatLog;
+    if (!box) return;
+    box.textContent = "";
+    st.chatLog.slice(-20).forEach(function (c) {
+      mk("div", "chatLine", c.id + ": " + c.text, box);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function sendChatInput() {
+    var ent = refs.chatIn;
+    if (!ent) return;
+    var txt = (ent.value || "").trim().slice(0, 120);
+    if (!txt) return;
+    ent.value = "";
+    net.sendChat(txt, false);
+  }
+
+  function onChatEvent(ev) {
+    var nick = String(ev.id || "?").slice(0, 20);
+    var txt = String(ev.text || "").slice(0, 120);
+    if (!txt) return;
+    st.chatLog.push({ id: nick, text: txt, emote: !!ev.emote });
+    if (st.chatLog.length > 40) st.chatLog = st.chatLog.slice(-40);
+    if (UI.screen === "waiting") renderChatLog();
+    else if (UI.screen === "game" && (st.spectator || (runner() && runner().game_over))) {
+      setStatus("💬 " + nick + ": " + txt);
+    }
   }
 
   function refreshWaiting() {
@@ -337,13 +458,16 @@
     var host = net.isHost;
     var limits = host ? limitsObj() : st.roomLimits;
     refs.plistIds = plist.map(function (p) { return p.id; });
-    lb.innerHTML = "";
+    lb.textContent = "";
     plist.forEach(function (p) {
-      var mine = p.id === me() ? "  (나)" : "";
+      var mine = p.id === me() ? " (나)" : "";
+      var ktag = p.spec ? " [관전]" : (p.kind === "p" ? " [🟢뿌요]" : " [🧱테트리스]");
+      var off = p.offline ? " ⚠재접속중" : "";
       var lim = getLim(limits, p.id);
-      var tags = lim ? "   🚫 " + limitLabels(lim) : "";
-      var txt = p.is_host ? "👑 " + p.id + "  - 방장" + mine + tags
-        : (p.ready ? "✅ " : "⏳ ") + p.id + "  - " + (p.ready ? "준비 완료" : "대기 중") + mine + tags;
+      var tags = lim ? "  🚫 " + limitLabels(lim) : "";
+      var state = p.spec ? "관전" : (p.is_host ? "방장" : (p.ready ? "준비 완료" : "대기 중"));
+      var icon = p.is_host ? "👑 " : (p.spec ? "👁 " : (p.ready ? "✅ " : "⏳ "));
+      var txt = icon + p.id + ktag + " - " + state + mine + off + tags;
       var row = mk(host ? "button" : "div", "pitem" + (p.ready || p.is_host ? " ready" : ""), txt, lb);
       if (host) {
         if (p.id === refs.selNick) row.classList.add("sel");
@@ -364,13 +488,16 @@
       refs.rulesSum.textContent = txt;
     }
     refs.count.textContent = "참가자 " + plist.length + " / " + MAX_PLAYERS + "명";
-    if (!host) {
-      var mineP = null;
-      plist.forEach(function (p) { if (p.id === me()) mineP = p; });
+    var mineP = null;
+    plist.forEach(function (p) { if (p.id === me()) mineP = p; });
+    var amSpec = !!(mineP && mineP.spec);
+    if (refs.roleBtn) refs.roleBtn.textContent = amSpec ? "🎮 참가 전환" : "👁 관전 전환";
+    if (!host && refs.btn) {
       var ready = !!(mineP && mineP.ready);
       net.isReady = ready;
-      refs.btn.textContent = ready ? "준비 취소" : "준비 완료";
-      refs.btn.classList.toggle("pink", ready);
+      refs.btn.disabled = amSpec;
+      refs.btn.textContent = amSpec ? "👁 관전 대기 중" : (ready ? "준비 취소" : "준비 완료");
+      refs.btn.classList.toggle("pink", !amSpec && ready);
     }
   }
 
@@ -407,7 +534,7 @@
     if (!ents) return;
     var r = settings.multi_rules;
     var vals = { a1: r.attack[0], a2: r.attack[1], a3: r.attack[2], a4: r.attack[3] };
-    ["tspin_mult", "b2b", "combo_pct", "pc", "max_garbage"].forEach(function (k) { vals[k] = r[k]; });
+    ["tspin_mult", "b2b", "combo_pct", "pc", "max_garbage", "puyo_div", "t2p", "p2t", "puyo_max_drop"].forEach(function (k) { vals[k] = r[k]; });
     Object.keys(ents).forEach(function (k) { ents[k].value = String(vals[k]); });
   }
 
@@ -458,7 +585,8 @@
     }
     settings.multi_rules = NT.sanitizeRules({
       attack: [v.a1, v.a2, v.a3, v.a4], tspin_mult: v.tspin_mult, b2b: v.b2b,
-      combo_pct: v.combo_pct, pc: v.pc, max_garbage: v.max_garbage });
+      combo_pct: v.combo_pct, pc: v.pc, max_garbage: v.max_garbage,
+      puyo_div: v.puyo_div, t2p: v.t2p, p2t: v.p2t, puyo_max_drop: v.puyo_max_drop });
     saveSettings();
     pushRulesInfo();
     fillRuleEntries();                 // 범위를 벗어난 값은 보정돼서 표시됨
@@ -524,6 +652,8 @@
 
   function leaveWaiting() {
     st.roomRulesSet = false;
+    st.chatLog = [];
+    if (UI.wakeLock) UI.wakeLock.release();
     net.leave();
     openLobby();
   }
@@ -578,10 +708,34 @@
   }
 
   /** 모두가 같은 시드 + 같은 공격 규칙으로 동시에 시작 (공정함) */
-  function beginMultiplayer(seed, ids, rules, limits) {
+  function armBackGuard() {
+    if (st.backGuard) return;
+    st.backGuard = true;
+    try {
+      if (global.history && global.history.pushState) global.history.pushState({ ntMatch: true }, "");
+    } catch (e) { /* ignore */ }
+  }
+  function disarmBackGuard() { st.backGuard = false; }
+
+  function updateSurrenderBtn() {
+    var g = doc.getElementById("game");
+    if (!g) return;
+    var aliveMatch = inMatch() && !st.spectator;
+    g.classList.toggle("surrender-on", aliveMatch);
+    g.classList.toggle("spec-emotes-on", isMulti() && st.netInMatch && (st.spectator || (runner() && runner().game_over)) && !aiVs.active);
+  }
+
+  function beginMultiplayer(seed, ids, rules, limits, kinds) {
+    clearTimeout(st.specReturnTimer);
+    st.specReturnTimer = null;
     st.matchRules = NT.sanitizeRules(rules);
     st.matchLimits = getLim(NT.sanitizeLimits(limits), me()) || {};
     st.matchIds = ids.slice();
+    st.matchKinds = {};
+    ids.forEach(function (n) { st.matchKinds[n] = (kinds && kinds[n] === "p") ? "p" : "t"; });
+    st.attackCarry = 0;
+    st.spectator = false;
+    if (!aiVs.active) aiVs.lastMatch = false;
     st.deadIds = new Set();
     st.aliveNow = ids.length;
     st.targetMode = "RANDOM";
@@ -594,12 +748,164 @@
     var r = UI.startGame({ mode: "multi", seed: seed, rules: st.matchRules, limits: st.matchLimits });
     r.idle_text = idleText();
     r.match_result = null;
+    armBackGuard();
     updateAlive();
     updateModeWidgets();
+    updateSurrenderBtn();
     specEnsure();
     clearTimeout(st.boardTimer);
     st.boardTimer = setTimeout(boardLoop, 200);
   }
+
+  function beginSpectating(ids, dead, kinds) {
+    clearTimeout(st.specReturnTimer);
+    st.specReturnTimer = null;
+    st.matchRules = NT.sanitizeRules(null);
+    st.matchLimits = {};
+    st.matchIds = ids.slice();
+    st.matchKinds = {};
+    ids.forEach(function (n) { st.matchKinds[n] = (kinds && kinds[n] === "p") ? "p" : "t"; });
+    st.attackCarry = 0;
+    st.spectator = true;
+    aiVs.lastMatch = false;
+    st.deadIds = new Set(dead || []);
+    st.aliveNow = Math.max(0, ids.length - st.deadIds.size);
+    st.targetMode = "RANDOM";
+    st.lastAttacker = null;
+    st.matchResult = null;
+    st.netInMatch = true;
+    st.specTarget = null;
+    st.specData = null;
+    st.lastSnap = null;
+    var r = UI.startGame({ mode: "multi", seed: 1, rules: st.matchRules, limits: {} });
+    r.game_over = true;
+    r.core.active = false;
+    r.cancel_timers();
+    r.stop_repeat();
+    r.clock.stop();
+    r.clock_locked = true;
+    r.status = "👁 관전 중 — ◀/▶ 또는 상대 보드 탭으로 전환";
+    updateAlive();
+    updateModeWidgets();
+    updateSurrenderBtn();
+    specEnsure();
+    dirty();
+  }
+
+  function surrender(confirmPrompt) {
+    if (!inMatch() || st.spectator) return false;
+    if (confirmPrompt !== false) {
+      var ok = global.confirm("현재 대전에서 항복(서렌)하시겠습니까?\n(방 연결은 유지되며, 남은 인원이 있으면 관전으로 전환됩니다.)");
+      if (!ok) return false;
+      if (!inMatch() || st.spectator) return false;
+    }
+    var r = runner();
+    if (!r) return false;
+    r.end_game();
+    if (st.netInMatch && !aiVs.active) {
+      setStatus("🏳 서렌! (남은 " + Math.max(0, st.aliveNow - 1) + "명 / 관전 중)");
+    }
+    updateSurrenderBtn();
+    return true;
+  }
+
+  // ---------------- Mobile Tetris AI Versus Controller ----------------
+  var aiVs = {
+    active: false,
+    lastMatch: false,
+    level: "중급",
+    aiCore: null,
+    aiBot: null,
+    timer: null,
+    cleanup: function () {
+      this.active = false;
+      if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+      this.aiCore = null;
+      this.aiBot = null;
+    },
+    openSetup: function () {
+      var body = UI.openView("ai_setup", "🤖 AI 대전 설정");
+      refs = {};
+      body.classList.add("mp");
+      note(body, "오프라인에서도 즐길 수 있는 1:1 테트리스 AI 대전이에요.", "cyant");
+      section(body, "AI 난이도 선택");
+      var row = mk("div", "mrow", null, body);
+      var lvs = ["초급", "중급", "상급", "마스터"];
+      var btns = {};
+      function paint() {
+        lvs.forEach(function (lv) {
+          btns[lv].classList.toggle("pink", aiVs.level === lv);
+        });
+      }
+      lvs.forEach(function (lv) {
+        btns[lv] = btn(row, lv, function () { aiVs.level = lv; paint(); }, "small");
+      });
+      paint();
+      var bar = mk("div", "bbar", null, body);
+      btn(bar, "▶ AI 대전 시작", function () { aiVs.startMatch(); });
+    },
+    startMatch: function () {
+      this.cleanup();
+      var seed = NT.randomSeed ? NT.randomSeed() : (Math.floor(Math.random() * 0xFFFFFFFF) >>> 0);
+      this.active = true;
+      this.lastMatch = true;
+      this.aiCore = new NT.GameCore({ seed: seed, level_mode: false, rules: NT.DEFAULT_RULES });
+      this.aiBot = new NT.TetrisAI(this.level, seed ^ 0x5A5A);
+      var aiName = "AI(" + this.level + ")";
+      beginMultiplayer(seed, [me(), aiName], NT.DEFAULT_RULES, {}, {});
+      setSpec(aiName);
+      this.pushBoard();
+      var self = this;
+      this.timer = setTimeout(function () { self.step(); }, this.aiBot.cfg.step_ms + 800);
+    },
+    pushBoard: function () {
+      if (!this.active || !this.aiCore) return;
+      var snap = this.aiCore.board_snapshot();
+      onNetEvent(Object.assign({ type: "BOARD", id: "AI(" + this.level + ")" }, snap));
+    },
+    receivePlayerAttack: function (lines) {
+      if (!this.active || !this.aiCore || lines <= 0) return;
+      this.aiCore.incoming = Math.min(H, this.aiCore.incoming + Math.trunc(lines));
+      this.pushBoard();
+    },
+    onPlayerDead: function () {
+      if (!this.active) return;
+      var aiName = "AI(" + this.level + ")";
+      st.deadIds.add(me());
+      st.aliveNow = Math.max(0, st.matchIds.length - st.deadIds.size);
+      updateAlive();
+      this.cleanup();
+      handleMatchResult({ type: "RESULT", winner: aiName, ranking: [aiName, me()] });
+    },
+    step: function () {
+      this.timer = null;
+      if (!this.active || !this.aiCore || !st.netInMatch) return;
+      var r = runner();
+      if (r && r.counting) {
+        var self = this;
+        this.timer = setTimeout(function () { self.step(); }, 200);
+        return;
+      }
+      var aiName = "AI(" + this.level + ")";
+      var out = this.aiBot.stepCore(this.aiCore);
+      this.pushBoard();
+      if (out && out.attack > 0) {
+        onNetEvent({ type: "ATTACK", from: aiName, lines: out.attack });
+      }
+      if (this.aiCore.game_over) {
+        st.deadIds.add(aiName);
+        st.aliveNow = Math.max(0, st.matchIds.length - st.deadIds.size);
+        updateAlive();
+        this.cleanup();
+        handleMatchResult({ type: "RESULT", winner: me(), ranking: [me(), aiName] });
+        return;
+      }
+      if (this.active && st.netInMatch) {
+        var self = this;
+        this.timer = setTimeout(function () { self.step(); }, this.aiBot.cfg.step_ms);
+      }
+    }
+  };
 
   function updateAlive() {
     var r = runner();
@@ -647,8 +953,9 @@
   /** 공격 전송 / 알림 (after_lock_multi; 상쇄 / 방해줄 메시지와 garbage 소리는 GameRunner.after_lock) */
   function afterLockMulti(o, r) {
     if (o.attack > 0 && st.netInMatch) {
-      var target = resolveTarget();
-      net.sendAttack(target, o.attack);
+      var target = aiVs.active ? ("AI(" + aiVs.level + ")") : resolveTarget();
+      if (aiVs.active) aiVs.receivePlayerAttack(o.attack);
+      else net.sendAttack(target, o.attack);
       o.msgs.push("💥 " + o.attack + "줄 공격 → " + (target !== "RANDOM" ? target : "무작위"));
       UI.play("attack");
       r.status = o.msgs.join(" · ");
@@ -716,9 +1023,16 @@
   // ---------------- 탈락 / 승리 / 결과 ----------------
   /** end_game (multi part): 마지막 화면 전송 + 탈락 보고 */
   function onEliminatedSelf(r) {
+    if (st.spectator) return;
+    if (aiVs.active) {
+      aiVs.onPlayerDead();
+      updateSurrenderBtn();
+      return;
+    }
     sendBoardNow();
     net.reportDead();
-    r.status = "💀 탈락! (남은 " + Math.max(0, st.aliveNow - 1) + "명 / 결과를 기다리는 중)";
+    r.status = "💀 탈락! (남은 " + Math.max(0, st.aliveNow - 1) + "명 / 관전 중)";
+    updateSurrenderBtn();
     dirty();
   }
 
@@ -754,8 +1068,19 @@
 
   function handleMatchResult(ev) {
     st.netInMatch = false;
+    disarmBackGuard();
     st.matchResult = ev;
+    updateSurrenderBtn();
     var ranking = ev.ranking || [];
+    if (st.spectator) {
+      setStatus("대전 종료! 우승: " + (ev.winner || "없음") + " (4초 후 대기실로 이동)");
+      clearTimeout(st.specReturnTimer);
+      st.specReturnTimer = setTimeout(function () {
+        st.spectator = false;
+        if (net.connected) openWaiting();
+      }, 4000);
+      return;
+    }
     var r = runner();
     if (ev.winner === me() && r && !r.game_over) {
       finishMultiWin(ranking);
@@ -775,10 +1100,18 @@
   /** 대전/방 나가기. 아직 살아 있으면 탈락 처리 후 연결 종료 */
   function leaveMatch() {
     var r = runner();
-    if (isMulti() && st.netInMatch && !r.game_over) r.end_game();
+    if (isMulti() && st.netInMatch && !st.spectator && r && !r.game_over) r.end_game();
     st.netInMatch = false;
+    st.spectator = false;
+    st.chatLog = [];
+    disarmBackGuard();
     clearTimeout(st.boardTimer);
     st.boardTimer = null;
+    clearTimeout(st.specReturnTimer);
+    st.specReturnTimer = null;
+    aiVs.cleanup();
+    aiVs.lastMatch = false;
+    updateSurrenderBtn();
     net.leave();
   }
 
@@ -797,8 +1130,11 @@
   /** play_again: 대전은 대기실로 돌아가 다시 준비 */
   UI.onMultiAgain = function () {
     if (net.connected) openWaiting();
+    else if (aiVs.lastMatch) aiVs.startMatch();
     else openLobby();
   };
+  UI.openAiVs = function () { aiVs.openSetup(); };
+  UI.onSurrender = function () { surrender(true); };
   UI.onTarget = cycleTarget;
   UI.onGameKey = function (key) {
     if (!isMulti()) return false;
@@ -817,8 +1153,36 @@
     if (UI.screen === "game") cycleSpec(1);          // 상대 보드 탭 = 다음 상대
   });
 
+  // Spectator emote bar buttons
+  var se = doc.getElementById("specEmotes");
+  if (se) {
+    QUICK_EMOTES.forEach(function (em) {
+      var b = mk("button", "emoteBtn", em, se);
+      b.addEventListener("click", function () { net.sendChat(em, true); });
+    });
+  }
+
+  // Mobile back-button & tab-close guard during active match
+  global.addEventListener("popstate", function () {
+    if (st.backGuard && isMulti() && st.netInMatch && UI.screen === "game") {
+      try { global.history.pushState({ ntMatch: true }, ""); } catch (e) {}
+      if (global.confirm("대전 중이에요. 나가시겠어요?\n(취소 후 🏳 서렌으로 방을 유지하며 항복할 수 있어요.)")) {
+        disarmBackGuard();
+        leaveMatch();
+        UI.goMenu();
+      }
+    }
+  });
+  global.addEventListener("beforeunload", function (e) {
+    if (isMulti() && st.netInMatch && !st.spectator) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
   function start() {
-    var m = /[?&]join=([A-Za-z0-9]{1,12})/.exec(global.location.search || "");
+    var q = global.location.search || "";
+    var m = /[?&](?:join|room)=([A-Za-z0-9]{1,12})/.exec(q);
     if (m) openLobby("", m[1].toUpperCase().slice(0, 6));
   }
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start);
@@ -842,6 +1206,9 @@
     aliveOthers: aliveOthers,
     inMatch: inMatch,
     leaveMatch: leaveMatch,
+    surrender: surrender,
+    beginSpectating: beginSpectating,
+    aiVs: aiVs,
     get refs() { return refs; }
   };
 })(window);
