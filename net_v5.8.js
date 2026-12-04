@@ -24,7 +24,7 @@
   var MQTT_WS_PATH = "/mqtt";
   var MQTT_KEEPALIVE = 30;
   var MQTT_ROOT = "neontetris_online_v2";
-  var VERSION = "5.9.0";
+  var VERSION = "5.9.1";
   var MAX_PLAYERS = 20;
   var CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   var BOARD_KEYS = ["b", "pi", "r", "x", "y", "sc", "ln", "inc", "k"];

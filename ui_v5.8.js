@@ -338,7 +338,7 @@
    "vTime", "vApm", "mini", "kBest", "kLevel", "bTarget", "bSurrender", "mMulti", "mAiVs", "mInstall", "specEmotes", "pauseTitle", "oWatch",
    "bHold", "bSoft", "bCcw", "bPause", "status", "controls", "bLeft", "bRot", "bRight",
    "pgMenu", "pgPause", "pgOver", "pgSettings", "pgView", "settingsBody", "viewBody", "vTitle", "vBack",
-   "menuSub", "menuBest", "mClassic", "mLevel", "mSprint", "mStats", "mAch", "mTheme",
+   "menuSub", "menuBest", "mClassic", "mLevel", "mSprint", "mPuyo", "mStats", "mAch", "mTheme",
    "mSettings", "pResume", "pRestart", "pMenu", "pauseInfo", "oResult", "oReplay", "oAgain", "oMenu", "overInfo", "overTitle",
    "sBack", "bgFile"].forEach(function (id) { el[id] = $(id); });
 
@@ -1386,6 +1386,7 @@
     // pages
     el.mClassic.addEventListener("click", function () { startMode("classic"); });
     el.mSprint.addEventListener("click", function () { startMode("sprint"); });
+    if (el.mPuyo) el.mPuyo.addEventListener("click", function () { if (NT.PuyoUI) NT.PuyoUI.startSingle(); });
     el.mLevel.addEventListener("click", function () { setLevelMode(!settings.level_mode); });
     el.mStats.addEventListener("click", function () { openStats("classic"); });
     el.mAch.addEventListener("click", openAchievements);
@@ -1467,7 +1468,7 @@
   }
 
   NT.UI = {
-    version: "5.9.0",
+    version: "5.9.1",
     themes: THEMES,
     applyTheme: function (name) { if (name !== undefined) setTheme(name); else applyTheme(); },
     get theme() { return th; },

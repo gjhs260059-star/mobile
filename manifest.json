@@ -1,7 +1,7 @@
 {
   "name": "NEON TETRIS",
   "short_name": "NEON TETRIS",
-  "description": "NEON CYBERPUNK TETRIS v5.9.0 — PC 크로스플레이 · AI 대전 · 오프라인 싱글",
+  "description": "NEON CYBERPUNK TETRIS v5.9.1 — PC 크로스플레이 · 뿌요뿌요 · AI 대전 · 오프라인 싱글",
   "start_url": "./tetris_mobile_v5.8.html",
   "scope": "./",
   "display": "standalone",
