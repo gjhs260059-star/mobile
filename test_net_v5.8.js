@@ -1,5 +1,5 @@
-/* NEON TETRIS v5.8.0-mobile — test_net_v5.8.js
- * Comprehensive in-memory MQTT broker test suite for net_v5.8.js (PC OnlineNet v5.8.0 parity).
+/* NEON TETRIS v5.10.0-mobile — test_net_v5.8.js
+ * Comprehensive in-memory MQTT broker test suite for net_v5.8.js (PC OnlineNet v5.10.0 parity).
  */
 "use strict";
 const assert = require("assert");
@@ -10,7 +10,8 @@ const crypto = require("crypto");
 const ctx = {
   console, setTimeout, clearTimeout, setInterval, clearInterval,
   Date, Math, Array, Object, Set, Map, Uint8Array, Int32Array, ArrayBuffer,
-  JSON, String, Number, Boolean, RegExp, Error, TextEncoder, TextDecoder
+  JSON, String, Number, Boolean, RegExp, Error, TextEncoder, TextDecoder,
+  Buffer, atob: (s) => Buffer.from(s, "base64").toString("binary")
 };
 ctx.window = ctx;
 ctx.globalThis = ctx;
@@ -128,10 +129,10 @@ test("N1: hashPw matches Node/Python SHA-256('nt_pw:' + p)[:24] + verOk", async 
     const expected = trimmed ? crypto.createHash("sha256").update("nt_pw:" + trimmed, "utf8").digest("hex").slice(0, 24) : "";
     assert.strictEqual(U.hashPw(pw), expected, "Mismatch for: " + pw);
   }
-  assert.strictEqual(U.verOk("5.9.0"), true);
-  assert.strictEqual(U.verOk("5.9.9"), true);
-  assert.strictEqual(U.verOk("5.9.0-mobile"), true);
-  assert.strictEqual(U.verOk("5.8.0"), false);
+  assert.strictEqual(U.verOk("5.10.0"), true);
+  assert.strictEqual(U.verOk("5.10.9"), true);
+  assert.strictEqual(U.verOk("5.10.0-mobile"), true);
+  assert.strictEqual(U.verOk("5.9.0"), false);
   assert.strictEqual(U.verOk("5.4-mobile"), false);
 });
 
@@ -312,6 +313,63 @@ test("N6: Host manual transfer, 12s reconnect + pending attack flush + O8 + O11 
   await wait(20);
 
   h.leave(true); g.leave(true); spec.leave(true);
+});
+
+test("N7: BG_REQ -> BG sharing, opt-in guard, JPEG validation, rate limit, reset preservation", async () => {
+  const br = new FakeBroker();
+  const h = new NT.NetworkManager({ transport: br.transport(), watchdogStepMs: 40, graceMs: 500 });
+  h.nickname = "H";
+  const g = new NT.NetworkManager({ transport: br.transport(), watchdogStepMs: 40, graceMs: 500 });
+  g.nickname = "G";
+  const s = new NT.NetworkManager({ transport: br.transport(), watchdogStepMs: 40, graceMs: 500 });
+  s.nickname = "Spec";
+
+  const validJpegB64 = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9]).toString("base64");
+  const badPngB64 = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).toString("base64");
+  assert.strictEqual(U.validateBgB64(validJpegB64), validJpegB64);
+  assert.strictEqual(U.validateBgB64(badPngB64), "");
+  assert.strictEqual(U.validateBgB64("not!!base64"), "");
+  assert.strictEqual(U.validateBgB64("A".repeat(25000)), "");
+
+  h.setShareBg(validJpegB64);
+  assert.strictEqual(h.myBgB64, validJpegB64);
+  h.reset();
+  assert.strictEqual(h.myBgB64, validJpegB64, "myBgB64 must survive reset()");
+
+  const code = h.startOnlineHost("BgRoom").msg;
+  await wait(20);
+  g.connectOnline(code);
+  await wait(30);
+  g.toggleReady();
+  await wait(20);
+  assert.strictEqual(h.startGame(NT.DEFAULT_RULES, {}).ok, true);
+  await wait(25);
+  s.connectOnline(code, true);
+  await wait(35);
+  drain(h); drain(g); drain(s);
+
+  // Spec requests H's BG -> H shares it, only Spec receives BG (G does not)
+  assert.strictEqual(s.requestBg("H"), true);
+  await wait(30);
+  const sBg = drain(s).filter((e) => e.type === "BG");
+  const gBg = drain(g).filter((e) => e.type === "BG");
+  assert.strictEqual(sBg.length, 1);
+  assert.strictEqual(sBg[0].id, "H");
+  assert.strictEqual(sBg[0].img, validJpegB64);
+  assert.strictEqual(gBg.length, 0);
+
+  // Spec requests G's BG -> G has share off, no BG sent
+  assert.strictEqual(s.requestBg("G"), true);
+  await wait(25);
+  assert.strictEqual(drain(s).filter((e) => e.type === "BG").length, 0);
+
+  // Rate limit: H allows max 2 replies per second (already sent 1, 2nd ok, 3rd dropped)
+  s.requestBg("H");
+  s.requestBg("H");
+  await wait(30);
+  assert.strictEqual(drain(s).filter((e) => e.type === "BG").length, 1);
+
+  h.leave(true); g.leave(true); s.leave(true);
 });
 
 (async () => {

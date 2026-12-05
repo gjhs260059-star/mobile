@@ -77,12 +77,87 @@
     wakeLock: true,
     leftHanded: false,
     hardDropGuard: true,
-    swipeHardDrop: true
+    swipeHardDrop: true,
+    bg_opts: {
+      fit: "cover", scope: "board",
+      pos_x: 0.5, pos_y: 0.5,
+      zoom: 1.0, dim: 40,
+      share_bg: false, show_opp_bg: false
+    }
   };
   var rawSettings = {};
 
+  var DEFAULT_BG_OPTS = {
+    fit: "cover", scope: "board",
+    pos_x: 0.5, pos_y: 0.5,
+    zoom: 1.0, dim: 40,
+    share_bg: false, show_opp_bg: false
+  };
+
   function isNum(v) { return typeof v === "number" && isFinite(v); }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function sanitizeBgOpts(data) {
+    var out = Object.assign({}, DEFAULT_BG_OPTS);
+    if (!data || typeof data !== "object" || Array.isArray(data)) return out;
+    if (data.fit === "cover" || data.fit === "contain") out.fit = data.fit;
+    if (data.scope === "board" || data.scope === "screen") out.scope = data.scope;
+    if (isNum(data.pos_x)) out.pos_x = clamp(data.pos_x, 0, 1);
+    if (isNum(data.pos_y)) out.pos_y = clamp(data.pos_y, 0, 1);
+    if (isNum(data.zoom)) out.zoom = clamp(data.zoom, 1, 3);
+    if (isNum(data.dim)) out.dim = clamp(Math.round(data.dim), 0, 80);
+    if (typeof data.share_bg === "boolean") out.share_bg = data.share_bg;
+    if (typeof data.show_opp_bg === "boolean") out.show_opp_bg = data.show_opp_bg;
+    return out;
+  }
+
+  function computeBgRect(iw, ih, tw, th, opts) {
+    iw = Math.max(1, Number(iw) || 1);
+    ih = Math.max(1, Number(ih) || 1);
+    tw = Math.max(1, Number(tw) || 1);
+    th = Math.max(1, Number(th) || 1);
+    var o = opts || DEFAULT_BG_OPTS;
+    var fit = o.fit === "contain" ? "contain" : "cover";
+    var zoom = clamp(isNum(o.zoom) ? o.zoom : 1.0, 1, 3);
+    var px = clamp(isNum(o.pos_x) ? o.pos_x : 0.5, 0, 1);
+    var py = clamp(isNum(o.pos_y) ? o.pos_y : 0.5, 0, 1);
+    var base = fit === "cover" ? Math.max(tw / iw, th / ih) : Math.min(tw / iw, th / ih);
+    var dw = iw * base * zoom;
+    var dh = ih * base * zoom;
+    var dx = (tw - dw) * px;
+    var dy = (th - dh) * py;
+    return { dx: dx, dy: dy, dw: dw, dh: dh };
+  }
+
+  function applyBgDrag(opts, iw, ih, tw, th, deltaX, deltaY) {
+    var r = computeBgRect(iw, ih, tw, th, opts);
+    var rx = tw - r.dw, ry = th - r.dh;
+    if (Math.abs(rx) >= 1) opts.pos_x = clamp((isNum(opts.pos_x) ? opts.pos_x : 0.5) + deltaX / rx, 0, 1);
+    if (Math.abs(ry) >= 1) opts.pos_y = clamp((isNum(opts.pos_y) ? opts.pos_y : 0.5) + deltaY / ry, 0, 1);
+    return opts;
+  }
+
+  function renderBgCanvas(g, img, tw, th, opts, bgHex) {
+    var o = sanitizeBgOpts(opts);
+    g.fillStyle = bgHex || "#0F1016";
+    g.fillRect(0, 0, tw, th);
+    var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    if (!iw || !ih) return;
+    var r = computeBgRect(iw, ih, tw, th, o);
+    g.drawImage(img, r.dx, r.dy, r.dw, r.dh);
+    if (o.dim > 0) {
+      g.fillStyle = "rgba(15,16,22," + (o.dim / 100) + ")";
+      g.fillRect(0, 0, tw, th);
+    }
+  }
+
+  NT.BG = {
+    DEFAULT_BG_OPTS: DEFAULT_BG_OPTS,
+    sanitizeBgOpts: sanitizeBgOpts,
+    computeBgRect: computeBgRect,
+    applyBgDrag: applyBgDrag,
+    renderBgCanvas: renderBgCanvas
+  };
 
   function loadSettings() {
     var data = store.get("settings", null);
@@ -126,6 +201,7 @@
     if (typeof data.nickname === "string" && data.nickname.trim()) {
       settings.nickname = Array.from(data.nickname.trim()).slice(0, 20).join("");
     }
+    settings.bg_opts = sanitizeBgOpts(data.bg_opts);
   }
 
   function saveSettings() {
@@ -150,7 +226,8 @@
       wakeLock: settings.wakeLock,
       leftHanded: settings.leftHanded,
       hardDropGuard: settings.hardDropGuard,
-      swipeHardDrop: settings.swipeHardDrop
+      swipeHardDrop: settings.swipeHardDrop,
+      bg_opts: sanitizeBgOpts(settings.bg_opts)
     });
     if (store.set("settings", data)) rawSettings = data;
   }
@@ -253,7 +330,9 @@
   // Theme / background image
   // ==========================================================
   var bgImg = null;         // decoded background image (settings > 배경화면)
-  var bgCanvas = null;      // image fitted to the board + 40% dark blend (rebuild_background)
+  var bgCanvas = null;      // fitted board canvas or "screen" sentinel
+  var bgThumbB64 = "";      // 120x240 JPEG Base64 thumbnail for sharing
+  var bgViewW = 0, bgViewH = 0;
 
   function applyTheme() {
     th = T.buildTheme(settings.theme, settings.custom_theme);
@@ -270,36 +349,87 @@
     s.setProperty("--dim2", mix(th.C_TEXT, th.C_PANEL, 0.55));
     var meta = doc.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", th.C_PANEL);
+    if (bgImg) rebuildBackground();
     dirty = true;
     if (el && el.board) { draw(); drawSpec(); }
   }
 
+  function encodeBgThumb() {
+    if (!bgImg || !settings.bg_opts || !settings.bg_opts.share_bg) return "";
+    try {
+      var cv = doc.createElement("canvas");
+      cv.width = 120; cv.height = 240;
+      renderBgCanvas(cv.getContext("2d"), bgImg, 120, 240, settings.bg_opts, th.C_BG);
+      var quals = [0.55, 0.42, 0.30];
+      for (var i = 0; i < quals.length; i++) {
+        var url = cv.toDataURL("image/jpeg", quals[i]);
+        var idx = url.indexOf("base64,");
+        if (idx >= 0) {
+          var b64 = url.slice(idx + 7);
+          if (b64.length <= 24576) return b64;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return "";
+  }
+
+  function syncShareBg() {
+    bgThumbB64 = encodeBgThumb();
+    if (NT.UI) NT.UI.bgThumbB64 = bgThumbB64;
+    emit("bgchange", bgThumbB64);
+  }
+
   function rebuildBackground() {
     bgCanvas = null;
-    if (!bgImg) return;
-    var w = W * cell, h = H * cell;
-    var cv = doc.createElement("canvas");
-    cv.width = Math.round(w * dpr);
-    cv.height = Math.round(h * dpr);
-    var g = cv.getContext("2d");
-    var iw = bgImg.naturalWidth || bgImg.width, ih = bgImg.naturalHeight || bgImg.height;
-    if (!iw || !ih) return;
-    var sc = Math.max(cv.width / iw, cv.height / ih);          // ImageOps.fit (cover, centred)
-    var dw = iw * sc, dh = ih * sc;
-    g.drawImage(bgImg, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
-    g.fillStyle = "rgba(15,16,22,0.4)";                        // Image.blend(img, dark, 0.4)
-    g.fillRect(0, 0, cv.width, cv.height);
-    bgCanvas = cv;
+    settings.bg_opts = sanitizeBgOpts(settings.bg_opts);
+    var bgLayer = doc.getElementById("bgLayer");
+    if (!bgImg) {
+      doc.body.classList.remove("bg-screen");
+      if (bgLayer) bgLayer.style.display = "none";
+      syncShareBg();
+      return;
+    }
+    var opts = settings.bg_opts;
+    if (opts.scope === "screen") {
+      doc.body.classList.add("bg-screen");
+      if (bgLayer) {
+        bgLayer.style.display = "block";
+        bgViewW = global.innerWidth || 360;
+        bgViewH = global.innerHeight || 640;
+        var pw = Math.max(1, Math.round(bgViewW * dpr));
+        var ph = Math.max(1, Math.round(bgViewH * dpr));
+        if (bgLayer.width !== pw) bgLayer.width = pw;
+        if (bgLayer.height !== ph) bgLayer.height = ph;
+        renderBgCanvas(bgLayer.getContext("2d"), bgImg, pw, ph, opts, th.C_BG);
+      }
+      bgCanvas = "screen";
+    } else {
+      doc.body.classList.remove("bg-screen");
+      if (bgLayer) bgLayer.style.display = "none";
+      var w = W * cell, h = H * cell;
+      var cv = doc.createElement("canvas");
+      cv.width = Math.max(1, Math.round(w * dpr));
+      cv.height = Math.max(1, Math.round(h * dpr));
+      renderBgCanvas(cv.getContext("2d"), bgImg, cv.width, cv.height, opts, th.C_BG);
+      bgCanvas = cv;
+    }
+    syncShareBg();
   }
 
   function loadBackground(dataUrl, done) {
     var img = new Image();
-    img.onload = function () { bgImg = img; rebuildBackground(); dirty = true; if (done) done(true); };
+    img.onload = function () {
+      bgImg = img;
+      rebuildBackground();
+      dirty = true;
+      if (screen === "settings" && pages && pages.buildSettings) pages.buildSettings();
+      if (done) done(true);
+    };
     img.onerror = function () { if (done) done(false); };
     img.src = dataUrl;
   }
 
-  /** file -> downscaled JPEG data URL (fits localStorage) */
+  /** file -> downscaled JPEG data URL (960x1280 q0.82 -> fallback 640x960 q0.65) */
   function importBackground(file, done) {
     if (!file) return;
     var url;
@@ -307,20 +437,25 @@
     var img = new Image();
     img.onload = function () {
       try {
-        var maxW = 480, maxH = 960;
-        var sc = Math.min(1, Math.max(maxW / img.width, maxH / img.height));
-        var cv = doc.createElement("canvas");
-        cv.width = Math.max(1, Math.round(img.width * sc));
-        cv.height = Math.max(1, Math.round(img.height * sc));
-        // never larger than ~2x the target in either direction
-        if (cv.width > maxW * 2 || cv.height > maxH * 2) {
-          var s2 = Math.min(maxW * 2 / cv.width, maxH * 2 / cv.height);
-          cv.width = Math.round(cv.width * s2); cv.height = Math.round(cv.height * s2);
+        function renderFit(maxW, maxH, qual) {
+          var sc = Math.min(1, maxW / img.width, maxH / img.height);
+          var cv = doc.createElement("canvas");
+          cv.width = Math.max(1, Math.round(img.width * sc));
+          cv.height = Math.max(1, Math.round(img.height * sc));
+          var cg = cv.getContext("2d");
+          cg.fillStyle = "#0F1016";
+          cg.fillRect(0, 0, cv.width, cv.height);
+          cg.drawImage(img, 0, 0, cv.width, cv.height);
+          return cv.toDataURL("image/jpeg", qual);
         }
-        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
-        var data = cv.toDataURL("image/jpeg", 0.82);
-        URL.revokeObjectURL(url);
+        var data = renderFit(960, 1280, 0.82);
         var ok = store.set("bg", data);
+        if (!ok) {
+          var smallData = renderFit(640, 960, 0.65);
+          ok = store.set("bg", smallData);
+          if (ok) data = smallData;
+        }
+        URL.revokeObjectURL(url);
         loadBackground(data, function (loaded) { done(loaded, ok); });
       } catch (e) { done(false); }
     };
@@ -432,9 +567,15 @@
   /** draw_board: background / grid / stack / line-clear flash / ghost / piece.
    *  The live game and the replay (replay_v5.4.js) share it. anim = [rows, step] or null */
   function drawBoardCore(g, core, c, anim, bg) {
-    g.fillStyle = th.C_BG;
-    g.fillRect(0, 0, W * c, H * c);
-    if (bg) g.drawImage(bg, 0, 0, W * c, H * c);
+    if (bg === "screen") {
+      g.clearRect(0, 0, W * c, H * c);
+      g.fillStyle = "rgba(15,16,22,0.25)";
+      g.fillRect(0, 0, W * c, H * c);
+    } else {
+      g.fillStyle = th.C_BG;
+      g.fillRect(0, 0, W * c, H * c);
+      if (bg) g.drawImage(bg, 0, 0, W * c, H * c);
+    }
     drawGrid(g, c, bg ? (th.C_GRID_IMG || "#4A4F73") : th.C_GRID);
     if (!core) return;
 
@@ -573,12 +714,16 @@
     visible: false,
     data: null,          // parsed snapshot (NT.parseBoard) - score is never displayed
     name: "",
+    bgImg: null,
     onPrev: null,
     onNext: null,
     show: function (on) {
       spec.visible = !!on;
       el.app.classList.toggle("spec-on", spec.visible);
       layout();
+    },
+    setBg: function (img) {
+      spec.bgImg = img || null;
     },
     set: function (data, name, idx, total) {
       spec.data = data ? NT.parseBoard(data) : null;
@@ -601,7 +746,8 @@
     g.fillRect(0, 0, W * c, H * c);
     var d = spec.data;
     if (!d) {
-      drawGrid(g, c, th.C_GRID);
+      if (hasOppBg) g.drawImage(spec.bgImg, 0, 0, W * c, H * c);
+    drawGrid(g, c, hasOppBg ? (th.C_GRID_IMG || "#4A4F73") : th.C_GRID);
       g.fillStyle = th.C_CYAN;
       g.font = "bold 11px " + getComputedStyle(doc.body).fontFamily;
       g.textAlign = "center";
@@ -609,12 +755,15 @@
       g.fillText("대기 중...", W * c / 2, H * c / 2);
       return;
     }
+    var hasOppBg = !!(settings.bg_opts && settings.bg_opts.show_opp_bg &&
+                      spec.bgImg && spec.bgImg.complete && spec.bgImg.naturalWidth > 0);
     if (d.k === "p") {
       var PW = 6, PH = 12;
       var pc = Math.max(4, Math.floor(Math.min((W * c) / PW, (H * c) / PH)));
       var ox = Math.floor((W * c - PW * pc) / 2), oy = Math.floor((H * c - PH * pc) / 2);
       var PCOL = [null, "#FF3B5C", "#29D4FF", "#38E54D", "#FFD93D", "#9AA3B2"];
-      g.strokeStyle = th.C_GRID;
+      if (hasOppBg) g.drawImage(spec.bgImg, ox, oy, PW * pc, PH * pc);
+      g.strokeStyle = hasOppBg ? (th.C_GRID_IMG || th.C_GRID) : th.C_GRID;
       g.lineWidth = 1;
       for (var gx = 0; gx <= PW; gx++) { g.beginPath(); g.moveTo(ox + gx * pc, oy); g.lineTo(ox + gx * pc, oy + PH * pc); g.stroke(); }
       for (var gy = 0; gy <= PH; gy++) { g.beginPath(); g.moveTo(ox, oy + gy * pc); g.lineTo(ox + PW * pc, oy + gy * pc); g.stroke(); }
@@ -648,7 +797,8 @@
       }
       return;
     }
-    drawGrid(g, c, th.C_GRID);
+    if (hasOppBg) g.drawImage(spec.bgImg, 0, 0, W * c, H * c);
+    drawGrid(g, c, hasOppBg ? (th.C_GRID_IMG || "#4A4F73") : th.C_GRID);
     for (var i = 0; i < d.b.length; i++) {
       var v = d.b.charCodeAt(i) - 48;
       if (v) {
@@ -778,7 +928,9 @@
     }
     mcell = m;
     scell = s;
-    if (oldCell !== cell || oldDpr !== dpr || !bgCanvas) rebuildBackground();
+    var screenResize = !!(bgImg && settings.bg_opts && settings.bg_opts.scope === "screen" &&
+                          (bgViewW !== global.innerWidth || bgViewH !== global.innerHeight));
+    if (oldCell !== cell || oldDpr !== dpr || !bgCanvas || screenResize) rebuildBackground();
     dirty = true;
     draw();
     drawSpec();
@@ -1066,10 +1218,14 @@
   // Pages
   // ==========================================================
   var PAGES = ["pgMenu", "pgPause", "pgOver", "pgSettings", "pgView"];
-  function hidePages() { PAGES.forEach(function (p) { el[p].classList.remove("show"); }); }
+  function hidePages() {
+    PAGES.forEach(function (p) { el[p].classList.remove("show"); });
+    doc.body.classList.remove("on-page");
+  }
   function showPage(id) {
     hidePages();
     el[id].classList.add("show");
+    if (id !== "pgPause") doc.body.classList.add("on-page");
     if (id === "pgView" || id === "pgSettings" || id === "pgMenu") el[id].scrollTop = 0;
   }
 
@@ -1167,7 +1323,14 @@
     leaveGame: leaveGame, gotoGame: gotoGame, goMenu: goMenu,
     showPage: showPage, fillPause: fillPause, showOverCard: showOverCard,
     gameInProgress: gameInProgress, ended: ended, startGame: startGame,
-    clearBg: function () { bgImg = null; bgCanvas = null; store.remove("bg"); dirty = true; }
+    clearBg: function () { bgImg = null; store.remove("bg"); rebuildBackground(); dirty = true; },
+    getBgImg: function () { return bgImg; },
+    rebuildBackground: rebuildBackground,
+    syncShareBg: syncShareBg,
+    renderBgCanvas: renderBgCanvas,
+    applyBgDrag: applyBgDrag,
+    sanitizeBgOpts: sanitizeBgOpts,
+    getTheme: function () { return th; }
   });
   var openStats = pages.openStats;
   var showLastResults = pages.showLastResults;
@@ -1468,7 +1631,7 @@
   }
 
   NT.UI = {
-    version: "5.9.1",
+    version: "5.10.0",
     themes: THEMES,
     applyTheme: function (name) { if (name !== undefined) setTheme(name); else applyTheme(); },
     get theme() { return th; },
@@ -1514,6 +1677,9 @@
     haptic: haptic,
     wakeLock: WakeLock,
     applyLayoutPrefs: applyLayoutPrefs,
+    bgThumbB64: "",
+    rebuildBackground: rebuildBackground,
+    syncShareBg: syncShareBg,
     el: el,
     get cell() { return cell; },
     layout: layout,

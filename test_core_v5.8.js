@@ -664,7 +664,7 @@ test("replay store: QuotaExceeded -> evict oldest unprotected and retry, else nu
 
 // ---- Phase 1 v5.8.0 extensions ----
 test("v5.8 VERSION & DEFAULT_RULES 4 new Puyo keys + backward compat", () => {
-  assert.strictEqual(NT.VERSION, "5.9.1");
+  assert.strictEqual(NT.VERSION, "5.10.0");
   assert.strictEqual(NT.DEFAULT_RULES.puyo_div, 70);
   assert.strictEqual(NT.DEFAULT_RULES.t2p, 6);
   assert.strictEqual(NT.DEFAULT_RULES.p2t, 6);

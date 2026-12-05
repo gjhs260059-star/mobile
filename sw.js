@@ -1,7 +1,7 @@
-/* NEON TETRIS v5.9.0-mobile — sw.js (Network-First Full PWA Service Worker)
+/* NEON TETRIS v5.10.0-mobile — sw.js (Network-First Full PWA Service Worker)
  * Updates only Cache Storage; user settings/records in localStorage (nt54_*) are untouched.
  */
-const CACHE_NAME = "neontetris-mobile-v5.9.1";
+const CACHE_NAME = "neontetris-mobile-v5.10.0";
 const PRECACHE_URLS = [
   "./",
   "./index.html",

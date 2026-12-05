@@ -76,8 +76,16 @@
     spectator: false,             // 관전자 모드
     specReturnTimer: null,
     chatLog: [],                  // [{id, text, emote}] 최근 40줄
+    specBgImgs: {},               // {nick: Image} RAM 전용 상대 배경 캐시
+    specBgRequested: new Set(),   // 이번 판 BG_REQ 발송 완료한 닉네임
     backGuard: false              // 대전 중 뒤로가기 가드 활성 여부
   };
+
+  function clearSpecBg() {
+    st.specBgImgs = {};
+    st.specBgRequested = new Set();
+    if (UI.spec && UI.spec.setBg) UI.spec.setBg(null);
+  }
   var QUICK_EMOTES = ["👍", "🔥", "😱", "😂", "👏"];
   var refs = {};
 
@@ -174,6 +182,8 @@
       else setStatus(htxt);
     } else if (k === "CHAT") {
       onChatEvent(ev);
+    } else if (k === "BG") {
+      onBgEvent(ev);
     } else if (k === "RECONNECTING") {
       setStatus("⚠ 연결이 끊겨 12초 내 재접속 시도 중...");
       setNetStatus("⚠ 연결 끊김 — 재접속 시도 중...");
@@ -395,7 +405,7 @@
     var cb = mk("div", "codeBtns", null, box);
     btn(cb, "📋 코드 복사", copyCode, "small");
     if (global.navigator && global.navigator.share) btn(cb, "📤 공유", shareCode, "small");
-    note(body, host ? "친구에게 방 코드를 알려 주세요 · PC v5.9.1과 크로스플레이 가능"
+    note(body, host ? "친구에게 방 코드를 알려 주세요 · PC v5.10.0과 크로스플레이 가능"
                     : "방장이 시작할 때까지 '준비 완료'를 눌러 주세요.", "cyant");
     refs.count = mk("div", "mcount", "", body);
     if (host) {
@@ -465,6 +475,23 @@
     if (!txt) return;
     ent.value = "";
     net.sendChat(txt, false);
+  }
+
+  function onBgEvent(ev) {
+    if (!st.netInMatch || !(settings.bg_opts && settings.bg_opts.show_opp_bg)) return;
+    var nick = cleanNick(ev.id);
+    if (!nick || nick === me() || st.specBgImgs[nick]) return;
+    var b64 = NT.NET_UTIL && NT.NET_UTIL.validateBgB64 ? NT.NET_UTIL.validateBgB64(ev.img) : "";
+    if (!b64) return;
+    var img = new Image();
+    img.onload = function () {
+      if (!st.netInMatch) return;
+      if (img.naturalWidth > 0 && img.naturalWidth <= 256 && img.naturalHeight > 0 && img.naturalHeight <= 512) {
+        st.specBgImgs[nick] = img;
+        if (nick === st.specTarget) drawSpec();
+      }
+    };
+    img.src = "data:image/jpeg;base64," + b64;
   }
 
   function onChatEvent(ev) {
@@ -782,6 +809,7 @@
     st.specTarget = null;
     st.specData = null;
     st.lastSnap = null;
+    clearSpecBg();
     if (st.myKind === "p" && NT.Puyo && NT.PuyoUI) {
       NT.PuyoUI.startVersus({
         seed: seed,
@@ -833,6 +861,7 @@
     st.specTarget = null;
     st.specData = null;
     st.lastSnap = null;
+    clearSpecBg();
     var r = UI.startGame({ mode: "multi", seed: 1, rules: st.matchRules, limits: {} });
     r.game_over = true;
     r.core.active = false;
@@ -1144,6 +1173,12 @@
     st.specTarget = nick;
     st.specData = null;
     net.setWatch(nick);
+    if (!aiVs.active && net.connected && st.netInMatch &&
+        settings.bg_opts && settings.bg_opts.show_opp_bg &&
+        nick && !st.specBgRequested.has(nick)) {
+      st.specBgRequested.add(nick);
+      net.requestBg(nick);
+    }
     drawSpec();
   }
 
@@ -1160,10 +1195,12 @@
   /** draw_spec: board + falling piece + incoming gauge (the opponent's score is not shown) */
   function drawSpec() {
     if (!isMulti()) return;
+    var oppBg = (settings.bg_opts && settings.bg_opts.show_opp_bg && st.specTarget && st.specBgImgs[st.specTarget]) || null;
     if (isPuyoMatch()) {
-      NT.PuyoUI.refreshOpponent(st.specData, st.specTarget || "", st.deadIds.has(st.specTarget));
+      NT.PuyoUI.refreshOpponent(st.specData, st.specTarget || "", st.deadIds.has(st.specTarget), oppBg);
       return;
     }
+    if (UI.spec.setBg) UI.spec.setBg(oppBg);
     var others = aliveOthers(), i = others.indexOf(st.specTarget);
     UI.spec.set(st.specData, st.specTarget || "", i + 1, i >= 0 ? others.length : 0);
   }
@@ -1241,6 +1278,7 @@
 
   function handleMatchResult(ev) {
     st.netInMatch = false;
+    clearSpecBg();
     disarmBackGuard();
     st.matchResult = ev;
     updateSurrenderBtn();
@@ -1297,6 +1335,7 @@
     st.netInMatch = false;
     st.spectator = false;
     st.chatLog = [];
+    clearSpecBg();
     disarmBackGuard();
     clearTimeout(st.boardTimer);
     st.boardTimer = null;
@@ -1314,6 +1353,8 @@
   UI.on("newgame", function () { updateModeWidgets(); });
   UI.on("outcome", function (o, r) { if (r === runner() && r.mode === "multi") afterLockMulti(o, r); });
   UI.on("gameover", function (r) { if (r === runner() && r.mode === "multi") onEliminatedSelf(r); });
+  UI.on("bgchange", function (b64) { net.setShareBg(b64 || ""); });
+  if (UI.bgThumbB64) net.setShareBg(UI.bgThumbB64);
 
   UI.openMulti = function () { openLobby(); };
   /** go_menu: leaving the game screen with ☰ leaves the match / room */

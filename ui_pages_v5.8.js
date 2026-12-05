@@ -454,7 +454,116 @@
       button("스킨 및 테마", "🎨 " + settings.theme, function () { settingsFrom = "menu"; openThemes(null); });
 
       sec("🖼 배경화면");
+      settings.bg_opts = c.sanitizeBgOpts(settings.bg_opts);
+      var bgImg = c.getBgImg ? c.getBgImg() : null;
       button("배경 이미지 (보드 뒤)", "🖼 배경 변경", function () { el.bgFile.value = ""; el.bgFile.click(); });
+      if (bgImg) {
+        var pvWrap = mk("div", "bgPrevWrap", null, body);
+        var pvCv = mk("canvas", null, null, pvWrap);
+        pvCv.id = "bgPrevCv";
+        mk("div", "note", "미리보기를 손가락으로 드래그해 초점을 이동하세요.", pvWrap);
+
+        function pvDims() {
+          return settings.bg_opts.scope === "screen" ? [240, 150] : [130, 260];
+        }
+        function drawBgPreview() {
+          var dim = pvDims(), tw = dim[0], thh = dim[1];
+          var dpr = c.getDpr();
+          pvCv.style.width = tw + "px";
+          pvCv.style.height = thh + "px";
+          pvCv.width = Math.round(tw * dpr);
+          pvCv.height = Math.round(thh * dpr);
+          var g = pvCv.getContext("2d");
+          g.setTransform(dpr, 0, 0, dpr, 0, 0);
+          var curTh = c.getTheme ? c.getTheme() : { C_BG: "#0F1016", C_CYAN: "#00F5FF" };
+          c.renderBgCanvas(g, bgImg, tw, thh, settings.bg_opts, curTh.C_BG);
+          if (settings.bg_opts.scope === "screen") {
+            var bh = Math.round(thh * 0.80), bw = Math.max(32, Math.round(bh / 2));
+            var bx = Math.round((tw - bw) / 2 - tw * 0.12), by = Math.round((thh - bh) / 2);
+            g.save();
+            g.strokeStyle = curTh.C_CYAN;
+            g.lineWidth = 1.5;
+            g.setLineDash([4, 3]);
+            g.strokeRect(bx, by, bw, bh);
+            g.restore();
+          }
+        }
+        var drag = null;
+        pvCv.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+          if (pvCv.setPointerCapture) { try { pvCv.setPointerCapture(e.pointerId); } catch (er) {} }
+        });
+        pvCv.addEventListener("pointermove", function (e) {
+          if (!drag || e.pointerId !== drag.id) return;
+          e.preventDefault();
+          var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+          drag.x = e.clientX; drag.y = e.clientY;
+          var dim = pvDims();
+          var iw = bgImg.naturalWidth || bgImg.width, ih = bgImg.naturalHeight || bgImg.height;
+          c.applyBgDrag(settings.bg_opts, iw, ih, dim[0], dim[1], dx, dy);
+          drawBgPreview();
+        });
+        function endDrag(e) {
+          if (!drag || e.pointerId !== drag.id) return;
+          drag = null;
+          c.rebuildBackground();
+          saveSettings();
+        }
+        pvCv.addEventListener("pointerup", endDrag);
+        pvCv.addEventListener("pointercancel", endDrag);
+
+        function segRow(label, key, choices) {
+          var r = row(label);
+          var box = mk("div", "segRow", null, r);
+          var btns = {};
+          function paint() {
+            choices.forEach(function (ch) { btns[ch[0]].classList.toggle("on", settings.bg_opts[key] === ch[0]); });
+          }
+          choices.forEach(function (ch) {
+            var b = mk("button", "btn", ch[1], box);
+            b.addEventListener("click", function () {
+              settings.bg_opts[key] = ch[0];
+              paint();
+              drawBgPreview();
+              c.rebuildBackground();
+              saveSettings();
+            });
+            btns[ch[0]] = b;
+          });
+          paint();
+        }
+        segRow("맞춤 방식", "fit", [["cover", "채우기"], ["contain", "전체 맞춤"]]);
+        segRow("적용 범위", "scope", [["board", "보드만"], ["screen", "화면 전체"]]);
+        slider("확대 (%)", Math.round(settings.bg_opts.zoom * 100), 100, 300, "%", function (v, commit) {
+          settings.bg_opts.zoom = clamp(v / 100, 1, 3);
+          drawBgPreview();
+          if (commit) { c.rebuildBackground(); saveSettings(); }
+        });
+        slider("어두움 (%)", Math.round(settings.bg_opts.dim), 0, 80, "%", function (v, commit) {
+          settings.bg_opts.dim = clamp(v, 0, 80);
+          drawBgPreview();
+          if (commit) { c.rebuildBackground(); saveSettings(); }
+        });
+        button("초점·확대 되돌리기", "↺ 중앙 초기화", function () {
+          settings.bg_opts.pos_x = 0.5;
+          settings.bg_opts.pos_y = 0.5;
+          settings.bg_opts.zoom = 1.0;
+          c.rebuildBackground();
+          saveSettings();
+          buildSettings();
+        });
+        toggle("🌐 내 배경 상대에게 공유", function () { return !!settings.bg_opts.share_bg; }, function (v) {
+          settings.bg_opts.share_bg = !!v;
+          c.syncShareBg();
+          saveSettings();
+        });
+        drawBgPreview();
+      }
+      toggle("👁 관전 시 상대 배경 보기", function () { return !!settings.bg_opts.show_opp_bg; }, function (v) {
+        settings.bg_opts.show_opp_bg = !!v;
+        saveSettings();
+      });
       button("기본 배경으로", "배경 초기화", function () {
         c.clearBg();
         bgNote = "기본 배경으로 되돌렸어요.";

@@ -45,9 +45,20 @@ button {
   user-select: none;
 }
 
+#bgLayer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  display: none;
+}
+
 #app {
   position: fixed;
   inset: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
@@ -57,7 +68,7 @@ button {
 #ver {
   position: fixed;
   top: max(2px, env(safe-area-inset-top));
-  right: max(6px, env(safe-area-inset-right));
+  right: max(12px, env(safe-area-inset-right));
   font-size: 10px;
   color: var(--dim);
   pointer-events: none;
@@ -622,4 +633,41 @@ button {
   display: flex;
   gap: 8px;
   padding-top: 2px;
+}
+
+/* ---- v5.10.0 Fullscreen background & Background editor ---- */
+body.on-page #app,
+body.puyo-open #app { visibility: hidden; pointer-events: none; }
+body.bg-screen #bgLayer { display: block; }
+body.bg-screen #boardWrap,
+body.bg-screen #puyoBoardWrap { background: transparent; }
+body.bg-screen .panel { background: rgba(20, 21, 31, 0.72); }
+body.bg-screen .page { background: rgba(20, 21, 31, 0.84); }
+body.bg-screen .puyoPage { background: transparent; }
+.bgPrevWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0;
+}
+#bgPrevCv {
+  display: block;
+  border: 2px solid var(--cyan);
+  border-radius: 6px;
+  background: var(--bg);
+  touch-action: none;
+}
+.segRow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.segRow .btn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.segRow .btn.on {
+  background: var(--cyan);
+  color: var(--bg);
 }

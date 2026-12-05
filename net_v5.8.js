@@ -24,12 +24,14 @@
   var MQTT_WS_PATH = "/mqtt";
   var MQTT_KEEPALIVE = 30;
   var MQTT_ROOT = "neontetris_online_v2";
-  var VERSION = "5.9.1";
+  var VERSION = "5.10.0";
   var MAX_PLAYERS = 20;
   var CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   var BOARD_KEYS = ["b", "pi", "r", "x", "y", "sc", "ln", "inc", "k"];
   var VALID_KINDS = { t: true, p: true };
   var MAX_ATTACK_LINES = 500;
+  var MAX_BG_B64 = 24576;
+  var B64_RE = /^[A-Za-z0-9+/=]+$/;
   var RECONNECT_GRACE = 12000;
   var CHAT_COOLDOWN_MS = 350;
   var SPEC_INTERVAL_MS = 500;
@@ -474,6 +476,26 @@
     }
   };
 
+  function validateBgB64(img) {
+    if (typeof img !== "string" || img.length < 4 || img.length > MAX_BG_B64) return "";
+    if (!B64_RE.test(img)) return "";
+    var dec = null;
+    try {
+      if (typeof global.atob === "function") {
+        dec = global.atob(img);
+        if (dec.length < 4 || dec.charCodeAt(0) !== 0xFF || dec.charCodeAt(1) !== 0xD8) return "";
+      } else if (typeof Buffer === "function") {
+        var buf = Buffer.from(img, "base64");
+        if (buf.length < 4 || buf[0] !== 0xFF || buf[1] !== 0xD8) return "";
+      } else {
+        return "";
+      }
+    } catch (e) {
+      return "";
+    }
+    return img;
+  }
+
   // ==========================================================
   // NetworkManager (PC OnlineNet v5.8.0 P2P parity)
   // ==========================================================
@@ -488,6 +510,8 @@
     this.events = [];
     this._listeners = [];
     this.nickname = "Player_" + (100 + Math.floor(Math.random() * 900));
+    this.myBgB64 = "";              // 공유용 보드 배경 JPEG Base64 (reset()에서 보존)
+    this._bgRlTs = [];              // BG 응답 레이트 리밋 (1초 최대 2회)
     this.session = 0;
     this.reset();
   }
@@ -852,6 +876,7 @@
     this.mq = this._makeMq(sid, root, cid, function (re) {
       self.mq.subscribe(root + "/ctrl");
       self.mq.subscribe(root + "/atk/" + cid);
+      self.mq.subscribe(root + "/bg/" + cid);
       self.watchedCids.forEach(function (wc) { self.mq.subscribe(root + "/b/" + wc); });
       if (re) {
         self._reconnecting = false;
@@ -899,6 +924,7 @@
     this.mq = this._makeMq(sid, root, cid, function (re) {
       self.mq.subscribe(root + "/ctrl");
       self.mq.subscribe(root + "/atk/" + cid);
+      self.mq.subscribe(root + "/bg/" + cid);
       self.watchedCids.forEach(function (wc) { self.mq.subscribe(root + "/b/" + wc); });
       if (re && self._onlineJoined) {
         self._reconnecting = false;
@@ -934,6 +960,8 @@
         this._onBoardMsg(topic.slice(bPrefix.length), msg);
       } else if (topic === root + "/atk/" + this.cid) {
         this._onAtkMsg(msg);
+      } else if (topic === root + "/bg/" + this.cid) {
+        this._onBgMsg(msg);
       } else if (topic === root + "/ctrl") {
         this._onCtrlMsg(root, msg);
       }
@@ -966,6 +994,38 @@
     this.emit("ATTACK", { from: fromNick, lines: lines });
   };
 
+  NP._onBgMsg = function (msg) {
+    if (!this.inGame || msg.type !== "BG") return;
+    var scid = cleanCid(msg.cid);
+    if (!scid || scid === this.cid) return;
+    var mid = cleanInt(msg.match_id, -1);
+    if (mid !== this.matchId) return;
+    var b64 = validateBgB64(msg.img);
+    if (!b64) return;
+    var m = this.members[scid];
+    var nick = (m && m.id) || cleanNick(msg.id);
+    if (nick) this.emit("BG", { id: nick, match_id: mid, img: b64 });
+  };
+
+  NP._allowBgReply = function () {
+    var now = Date.now();
+    this._bgRlTs = this._bgRlTs.filter(function (t) { return now - t < 1000; });
+    if (this._bgRlTs.length >= 2) return false;
+    this._bgRlTs.push(now);
+    return true;
+  };
+
+  NP._ctrlBgReq = function (root, scid, msg) {
+    if (!this.inGame || !scid || scid === this.cid) return;
+    if (cleanCid(msg.target_cid) !== this.cid) return;
+    var mid = cleanInt(msg.match_id, -1);
+    if (mid !== this.matchId || !this.myBgB64) return;
+    if (!this._allowBgReply()) return;
+    this._mqPublish(root + "/bg/" + scid, {
+      type: "BG", cid: this.cid, id: this.nickname, match_id: mid, img: this.myBgB64
+    });
+  };
+
   NP._onCtrlMsg = function (root, msg) {
     var kind = msg.type;
     var scid = cleanCid(msg.cid);
@@ -979,6 +1039,7 @@
     else if (kind === "READY") this._ctrlReady(scid, msg);
     else if (kind === "KIND") this._ctrlKind(scid, msg);
     else if (kind === "CHAT") this._ctrlChat(scid, msg);
+    else if (kind === "BG_REQ") this._ctrlBgReq(root, scid, msg);
     else if (kind === "ROLE_REQ") this._ctrlRoleReq(root, scid, msg);
     else if (kind === "ROLE_FAIL") this._ctrlRoleFail(msg);
     else if (kind === "RULES") this._ctrlRules(scid, msg);
@@ -1450,6 +1511,19 @@
     });
   };
 
+  NP.setShareBg = function (b64) {
+    this.myBgB64 = b64 ? validateBgB64(b64) : "";
+  };
+
+  NP.requestBg = function (targetNick) {
+    if (!this.connected || !this.inGame || !targetNick || targetNick === this.nickname) return;
+    var tcid = this._cidByNick(targetNick);
+    if (!tcid || tcid === this.cid) return;
+    this._mqPublish(this.topicRoot + "/ctrl", {
+      type: "BG_REQ", cid: this.cid, target_cid: tcid, match_id: this.matchId
+    });
+  };
+
   NP.sendBoard = function (snap) {
     if (!this.connected || !this.inGame || !snap) return;
     var data = { cid: this.cid, id: this.nickname };
@@ -1538,7 +1612,7 @@
   };
   NT.NetConfig = NT.NET_CONST;
   NT.NET_VERSION = VERSION;
-  NT.NET_UTIL = { sha256Hex: sha256Hex, hashPw: hashPw, verOk: verOk, cleanBoard: cleanBoard, Codec: Codec, MiniMqtt: MiniMqtt };
+  NT.NET_UTIL = { sha256Hex: sha256Hex, hashPw: hashPw, verOk: verOk, cleanBoard: cleanBoard, validateBgB64: validateBgB64, Codec: Codec, MiniMqtt: MiniMqtt };
   NT.NetUtil = { cleanNick: cleanNick, cleanCode: cleanCode, cleanText: cleanText, hashPw: hashPw, verOk: verOk };
   NT.NetworkManager = NetworkManager;
   NT.Net = new NetworkManager();

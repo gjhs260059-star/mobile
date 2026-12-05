@@ -60,6 +60,7 @@
     var oppData = null;
     var oppNick = "";
     var oppDead = false;
+    var oppBgImg = null;
 
     // Board touch gesture state
     var touch = null;
@@ -614,11 +615,18 @@
       var g = cv.getContext("2d");
       var cw = P.W * cell, ch = P.VISIBLE_H * cell;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.fillStyle = th.C_BG;
-      g.fillRect(0, 0, cw, ch);
+      var screenBg = doc.body.classList.contains("bg-screen");
+      if (screenBg) {
+        g.clearRect(0, 0, cw, ch);
+        g.fillStyle = "rgba(15,16,22,0.25)";
+        g.fillRect(0, 0, cw, ch);
+      } else {
+        g.fillStyle = th.C_BG;
+        g.fillRect(0, 0, cw, ch);
+      }
 
       // Grid
-      g.strokeStyle = th.C_GRID;
+      g.strokeStyle = screenBg ? (th.C_GRID_IMG || th.C_GRID) : th.C_GRID;
       g.lineWidth = 1;
       for (var x = 1; x < P.W; x++) {
         g.beginPath(); g.moveTo(x * cell + 0.5, 0); g.lineTo(x * cell + 0.5, ch); g.stroke();
@@ -769,10 +777,12 @@
         g.fillText("대기 중...", w / 2, h / 2);
         return;
       }
+      var hasOppBg = !!(oppBgImg && oppBgImg.complete && oppBgImg.naturalWidth > 0);
       if (d.k === "p") {
         var c2 = Math.max(4, Math.floor(Math.min(w / P.W, h / P.VISIBLE_H)));
         var ox = Math.floor((w - c2 * P.W) / 2);
         var oy = Math.floor((h - c2 * P.VISIBLE_H) / 2);
+        if (hasOppBg) g.drawImage(oppBgImg, ox, oy, c2 * P.W, c2 * P.VISIBLE_H);
         g.strokeStyle = th.C_CYAN; g.lineWidth = 1;
         g.strokeRect(ox - 0.5, oy - 0.5, c2 * P.W + 1, c2 * P.VISIBLE_H + 1);
         var vis = d.b.slice(P.W);
@@ -798,6 +808,7 @@
         var tc = Math.max(3, Math.floor(Math.min(w / NT.WIDTH, h / NT.HEIGHT)));
         var tox = Math.floor((w - tc * NT.WIDTH) / 2);
         var toy = Math.floor((h - tc * NT.HEIGHT) / 2);
+        if (hasOppBg) g.drawImage(oppBgImg, tox, toy, tc * NT.WIDTH, tc * NT.HEIGHT);
         g.strokeStyle = th.C_CYAN; g.lineWidth = 1;
         g.strokeRect(tox - 0.5, toy - 0.5, tc * NT.WIDTH + 1, tc * NT.HEIGHT + 1);
         var colors = th.COLORS || [];
@@ -825,7 +836,7 @@
       UI.hidePages();
       isVersus = !!versusMode;
       isOpen = true;
-      oppData = null; oppNick = ""; oppDead = false;
+      oppData = null; oppNick = ""; oppDead = false; oppBgImg = null;
       particles = []; banners = [];
       pendingGroups = [];
       startTs = nowMs(); pauseTs = 0; pausedTotal = 0;
@@ -848,6 +859,7 @@
       el.puyoMenu.textContent = isVersus ? "☰ 나가기" : "☰ 메뉴";
 
       root.classList.add("show");
+      doc.body.classList.add("puyo-open");
       if (UI.wakeLock && UI.settings && UI.settings.wakeLock) UI.wakeLock.acquire();
       updateHud();
       layout();
@@ -907,10 +919,11 @@
       if (el.puyoTarget) el.puyoTarget.innerHTML = "🎯 " + (text || "무작위") + "<small>공격 대상</small>";
     }
 
-    function refreshOpponent(snap, nick, dead) {
+    function refreshOpponent(snap, nick, dead, bgImg) {
       oppData = snap || null;
       oppNick = nick || "";
       oppDead = !!dead;
+      oppBgImg = bgImg || null;
       drawOpponent();
     }
 
@@ -931,6 +944,7 @@
       stopAllRepeats();
       if (rafId !== null) { global.cancelAnimationFrame(rafId); rafId = null; }
       if (root) root.classList.remove("show");
+      doc.body.classList.remove("puyo-open");
       if (UI.wakeLock) UI.wakeLock.release();
     }
 
